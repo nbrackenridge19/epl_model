@@ -1,0 +1,50 @@
+name: Fill match extras and check data health
+
+# Fills attendance + possession from ESPN for completed matches (update-only, NULL-only), then runs the
+# data health check. Runs daily after the FBref scraper (08:00 UTC). The health check step fails the run
+# (red in Actions) if anything is incomplete or inconsistent.
+#
+# FIRST USE: run it manually with dry_run left ticked and lookback_days empty. Read the log: it lists
+# exactly what it would write and every match it could not resolve. Then run again with dry_run unticked
+# to backfill all 120 completed 2026-27 matches in one go.
+on:
+  schedule:
+    - cron: "30 9 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Print what would be written, change nothing"
+        type: boolean
+        default: true
+      lookback_days:
+        description: "Only matches in the last N days (empty = all completed matches)"
+        type: string
+        default: ""
+
+jobs:
+  fill:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install requests "sqlalchemy<2.1" psycopg2-binary
+
+      - name: Fill possession and attendance from ESPN
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          SCRAPERAPI_PROXY_URL: ${{ secrets.SCRAPERAPI_PROXY_URL }}
+          # Scheduled runs write for real over the last 7 days; manual runs default to a dry run.
+          DRY_RUN: ${{ github.event_name == 'schedule' && 'false' || inputs.dry_run }}
+          LOOKBACK_DAYS: ${{ github.event_name == 'schedule' && '7' || inputs.lookback_days }}
+        run: python scripts/fill_match_extras.py
+
+      - name: Data health check
+        if: always()
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: python scripts/check_data_health.py
