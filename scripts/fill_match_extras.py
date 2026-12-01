@@ -10,6 +10,7 @@ SAFETY (nothing already stored is ever rewritten):
   * NULL-only -- `where attendance is null` / `where possession is null`. A value that already exists is
     never touched, so re-running is harmless and old FBref data is never overwritten.
   * DRY_RUN defaults to TRUE. It prints exactly what it would write. Set DRY_RUN=false to write.
+  * Attendance that ESPN does not publish is listed and left NULL for manual entry (not an error).
   * Possession is only written when BOTH teams parse, each is 0-100, and the pair sums to 99-101.
     Anything else is skipped and reported, not guessed.
   * Possession is stored as a whole-number percent (matches the 1920-2526 FBref history, 18-82).
@@ -44,6 +45,17 @@ def log(*a):
     print(*a, flush=True)
 
 
+def fetch(url, params=None, attempts=3):
+    """pel.fetch_json with retries: one slow ESPN response should not drop a match."""
+    for i in range(attempts):
+        try:
+            return pel.fetch_json(url, params=params)
+        except Exception:
+            if i == attempts - 1:
+                raise
+            time.sleep(3 * (i + 1))
+
+
 def find_stat(stats, *names):
     """ESPN stat lists look like [{'name': 'possessionPct', 'displayValue': '57.3', 'value': 57.3}, ...]."""
     for s in stats or []:
@@ -64,7 +76,7 @@ def code_of(name):
 
 
 def scoreboard_events(d):
-    sb = pel.fetch_json(pel.SCOREBOARD_URL, params={"dates": d.strftime("%Y%m%d")})
+    sb = fetch(pel.SCOREBOARD_URL, params={"dates": d.strftime("%Y%m%d")})
     out = {}
     for ev in sb.get("events", []) or []:
         comps = ev.get("competitions") or []
@@ -94,7 +106,7 @@ def extract(ev):
 
     if (att in (None, 0) or hp is None or ap is None) and ev["event_id"]:
         time.sleep(SLEEP_BETWEEN)
-        summ = pel.fetch_json(pel.SUMMARY_URL_TMPL.format(event_id=ev["event_id"]))
+        summ = fetch(pel.SUMMARY_URL_TMPL.format(event_id=ev["event_id"]))
         if att in (None, 0):
             att = (summ.get("gameInfo") or {}).get("attendance")
         if hp is None or ap is None:
@@ -152,6 +164,7 @@ def main():
 
     n_att = n_poss = 0
     problems = []
+    no_att = []
     for d in sorted(by_date):
         try:
             events = scoreboard_events(d)
@@ -180,7 +193,7 @@ def main():
             if need_poss and not do_poss:
                 problems.append(f"{d} {r.hc}-{r.ac}: possession unusable (home={hp}, away={ap})")
             if r.attendance is None and att is None:
-                problems.append(f"{d} {r.hc}-{r.ac}: no attendance in ESPN")
+                no_att.append(f"{d} {r.hc}-{r.ac}")  # ESPN often lacks it: left for manual entry, not a failure
 
             log(f"  {d} {r.hc}-{r.ac}: attendance={att if do_att else '-'} "
                 f"possession={f'{round(hp)}/{round(ap)}' if do_poss else '-'}")
@@ -205,6 +218,11 @@ def main():
 
     verb = "would update" if DRY_RUN else "updated"
     log(f"\n{verb}: attendance on {n_att} matches, possession on {n_poss} {'matches' if DRY_RUN else 'team rows'}")
+    if no_att:
+        log(f"\n{len(no_att)} matches have no attendance in ESPN (left empty for manual entry; "
+            f"re-checked on later runs inside the lookback window):")
+        for m in no_att:
+            log("  -", m)
     if problems:
         log(f"\n{len(problems)} problems:")
         for p in problems:

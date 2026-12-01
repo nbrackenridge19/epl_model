@@ -10,9 +10,9 @@ HARD checks (fail the run):
   2. no team-match lists two players whose names match once accents/case are removed
   3. goals are present and agree between matches and match_team_stats
   4. possession present for both teams, each 0-100, pair sums to 99-101   (grace: GRACE_DAYS)
-  5. attendance present                                                    (grace: GRACE_DAYS)
-  6. no appearance with status >= 1 and NULL minutes_played
+  5. no appearance with status >= 1 and NULL minutes_played
 SOFT checks (printed as warnings, do not fail):
+  - attendance present (ESPN lacks it for about a quarter of matches; fill by hand weekly)
   7. formation present for both teams
   8. fixtures that kicked off > 4 hours ago but are still 'scheduled' (settlement is stuck)
 
@@ -71,12 +71,6 @@ HARD = {
            and (hs.possession is null or aws.possession is null
                 or hs.possession not between 0 and 100 or aws.possession not between 0 and 100
                 or hs.possession + aws.possession not between 99 and 101)""",
-    "attendance missing": """
-        select m.match_date::text d, ht.code home, at.code away
-          from matches m join teams ht on ht.id = m.home_team_id join teams at on at.id = m.away_team_id
-         where m.season = :s and m.status = 'completed'
-           and m.match_date <= current_date - :g
-           and (m.attendance is null or m.attendance <= 0)""",
     "played but minutes_played is NULL": """
         select m.match_date::text d, t.code team, p.fbref_name, a.status
           from player_match_appearances a
@@ -87,6 +81,12 @@ HARD = {
 }
 
 SOFT = {
+    "attendance missing (manual fill: ESPN does not always publish it)": """
+        select m.match_date::text d, ht.code home, at.code away
+          from matches m join teams ht on ht.id = m.home_team_id join teams at on at.id = m.away_team_id
+         where m.season = :s and m.status = 'completed'
+           and m.match_date <= current_date - :g
+           and (m.attendance is null or m.attendance <= 0)""",
     "formation missing": """
         select m.match_date::text d, t.code team
           from matches m
@@ -123,8 +123,10 @@ def main():
         for name, sql in SOFT.items():
             bad = run(conn, name, sql)
             print(f"[{'warn' if bad else ' ok '}] {name}" + (f": {len(bad)}" if bad else ""))
-            for r in bad[:10]:
+            for r in bad[:60]:
                 print("        ", r)
+            if len(bad) > 60:
+                print(f"         ... and {len(bad) - 60} more")
     print("\nRESULT:", "FAILED" if failed else "all hard checks passed")
     sys.exit(1 if failed else 0)
 
