@@ -606,6 +606,13 @@ def process_match(conn, teams, matches, report):
     print(f"    away player rows: {len(data['away_players'])} "
           f"(starters sample: {data['away_players'][:2]}, bench sample: {data['away_players'][-2:]})", flush=True)
 
+    # GUARD: never write a lineup that does not have exactly 11 starters per side. A parse problem
+    # should leave the existing data untouched and show up as an error, not be written.
+    for side, players in (("home", data["home_players"]), ("away", data["away_players"])):
+        n_starters = sum(1 for p in players if p["status"] == 2)
+        if n_starters != 11:
+            raise ValueError(f"{side} lineup has {n_starters} starters (expected 11); nothing written for this match")
+
     if DRY_RUN:
         return
 
@@ -634,8 +641,10 @@ def process_match(conn, teams, matches, report):
                  {"hg": data["home_goals"], "ag": data["away_goals"], "id": match_id})
 
     for team_id, players in [(home_id, data["home_players"]), (away_id, data["away_players"])]:
+        written_ids = []
         for row in players:
             player_id = get_or_create_player(conn, row["player"], team_id)
+            written_ids.append(player_id)
             conn.execute(
                 text("""
                     insert into player_match_appearances (match_id, player_id, team_id, status, minutes_played)
@@ -644,6 +653,13 @@ def process_match(conn, teams, matches, report):
                 """),
                 {"match_id": match_id, "player_id": player_id, "team_id": team_id, "status": row["status"], "minutes": row["minutes"]},
             )
+        # REPLACE, don't accumulate: the report is the full truth for this team-match, so any appearance
+        # row not in it (a stale row from an earlier fetch, or the same player stored under another
+        # spelling) is removed. This is what let a 12th "starter" survive before.
+        conn.execute(
+            text("delete from player_match_appearances where match_id = :m and team_id = :t and player_id <> all(cast(:keep as uuid[]))"),
+            {"m": match_id, "t": team_id, "keep": [str(x) for x in written_ids]},
+        )
 
     print(f"  wrote {report['home']} {data['home_goals']}-{data['away_goals']} {report['away']} "
           f"({len(data['home_players'])}+{len(data['away_players'])} player rows)", flush=True)
@@ -676,14 +692,21 @@ if __name__ == "__main__":
         print(f"Sampling {len(reports)} matches spread across the season.", flush=True)
 
     skipped = 0
+    errors = 0
     for report in reports:
         with engine.begin() as conn:
             try:
-                if process_match(conn, teams, matches, report) == "skipped":
-                    skipped += 1
+                # savepoint: if anything fails part-way, this match's writes are rolled back, not half-kept
+                with conn.begin_nested():
+                    if process_match(conn, teams, matches, report) == "skipped":
+                        skipped += 1
             except Exception as e:
+                errors += 1
                 print(f"  ERROR on {report['home']} vs {report['away']}: {e}", flush=True)
 
     print(f"Skipped {skipped} already-completed matches older than {RECHECK_COMPLETED_DAYS} days "
           f"(fetched {len(reports) - skipped}).", flush=True)
     print("Done.")
+    if errors:
+        print(f"{errors} match(es) failed and were left unchanged -- see ERROR lines above.", flush=True)
+        raise SystemExit(1)  # red run in Actions instead of a silent partial success
