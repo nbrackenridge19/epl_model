@@ -1,0 +1,57 @@
+name: ESPN Phase 0 probe
+
+# One-off, read-only. Tells you whether ESPN's soccer endpoints answer from a GitHub runner WITHOUT
+# ScraperAPI, and whether the data has everything the FBref scraper supplies. Writes nothing to the database.
+# Run it from the Actions tab and read the log; the last line is the VERDICT.
+#
+# Optional secrets (leave unset to skip that route):
+#   ESPN_RELAY_URL    e.g. https://espn-relay.<you>.workers.dev/?url=     (see espn_relay_worker.js)
+#   ESPN_RELAY_TOKEN  shared token the relay checks, if you set one
+on:
+  workflow_dispatch:
+    inputs:
+      run_stage2:
+        description: "Also check field coverage and minutes on all completed matches"
+        type: boolean
+        default: true
+      use_proxy_for_shape:
+        description: "If no direct route works, still run stage 2 through ScraperAPI (about 160 credits)"
+        type: boolean
+        default: true
+      max_matches:
+        description: "Limit stage 2 to N matches spread across the season (empty = all)"
+        type: string
+        default: ""
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install requests "sqlalchemy<2.1" psycopg2-binary
+
+      - name: Run probe
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          SCRAPERAPI_PROXY_URL: ${{ secrets.SCRAPERAPI_PROXY_URL }}
+          ESPN_RELAY_URL: ${{ secrets.ESPN_RELAY_URL }}
+          ESPN_RELAY_TOKEN: ${{ secrets.ESPN_RELAY_TOKEN }}
+          RUN_STAGE2: ${{ inputs.run_stage2 }}
+          USE_PROXY_FOR_SHAPE: ${{ inputs.use_proxy_for_shape }}
+          MAX_MATCHES: ${{ inputs.max_matches }}
+        run: python scripts/espn_probe.py
+
+      - name: Keep the sample ESPN response
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: espn-probe-sample
+          path: probe_out/
+          if-no-files-found: ignore
