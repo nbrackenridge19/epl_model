@@ -386,6 +386,7 @@ def main():
 
     A = Counter()                      # aggregate counters
     unresolved, formation_pairs, problems, event_writes = [], Counter(), [], []
+    lineup_diffs = []                  # one entry per team-match whose starters or bench differ
     poss_diffs, att_diffs, team_min_diffs, worst_min = [], [], [], []
     how = Counter()
 
@@ -465,12 +466,41 @@ def main():
                 st_start = {pid for pid, (s, _) in st.items() if s == 2}
                 espn_bench = {pid for p, pid in resolved[side] if not p["starter"] and pid}
                 st_bench = {pid for pid, (s, _) in st.items() if s == 1}
+                # explicit size check on BOTH sources: exactly 11 starters per team-match, never inferred from totals
+                if len(st_start) != 11:
+                    A["bad_size_stored"] += 1
+                    problems.append(f"{tag} {side}: stored has {len(st_start)} starters (expected 11)")
+                if len(espn_start) != 11:
+                    A["bad_size_espn"] += 1
+                    problems.append(f"{tag} {side}: ESPN has {len(espn_start)} resolved starters (expected 11)")
                 A["starters_total"] += len(st_start)
                 A["starters_match"] += len(espn_start & st_start)
                 A["bench_total"] += len(st_bench)
                 A["bench_match"] += len(espn_bench & st_bench)
                 A["team_matches"] += 1
                 A["team_starters_identical"] += 1 if espn_start == st_start else 0
+
+                if espn_start != st_start or espn_bench != st_bench:
+                    espn_by = {pid: p for p, pid in resolved[side] if pid}
+                    nm = lambda pid: idx.display.get(pid, str(pid))
+
+                    def espn_role(pid):
+                        p = espn_by.get(pid)
+                        return "not in ESPN squad" if p is None else ("ESPN starter" if p["starter"] else f"ESPN bench ({p['minutes']}m)")
+
+                    def stored_role(pid):
+                        if pid not in st:
+                            return "not in stored squad"
+                        s_, m_ = st[pid]
+                        return ("stored starter" if s_ == 2 else "stored bench") + f" ({m_}m)"
+
+                    lineup_diffs.append({
+                        "match": tag, "side": side,
+                        "starter_stored_only": [f"{nm(x)} [{espn_role(x)}]" for x in sorted(st_start - espn_start)],
+                        "starter_espn_only":   [f"{nm(x)} [{stored_role(x)}]" for x in sorted(espn_start - st_start)],
+                        "bench_stored_only":   [f"{nm(x)} [{espn_role(x)}]" for x in sorted(st_bench - espn_bench)],
+                        "bench_espn_only":     [f"{nm(x)} [{stored_role(x)}]" for x in sorted(espn_bench - st_bench)],
+                    })
 
                 for p, pid in resolved[side]:
                     if pid in st:
@@ -548,6 +578,17 @@ def main():
         log("\nlargest team-total differences:")
         for frac, where, e, s_ in sorted(team_min_diffs, reverse=True)[:6]:
             log(f"  {where:<22} espn={e:>4} stored={s_:>4} ({100 * frac:.1f}%)")
+    log(f"starters = 11 per team-match  stored: {A['bad_size_stored']} bad / {A['team_matches']}   "
+        f"ESPN: {A['bad_size_espn']} bad / {A['team_matches']}   "
+        f"{verdict(A['bad_size_stored'] == 0 and A['bad_size_espn'] == 0)}")
+    if lineup_diffs:
+        log(f"\n{len(lineup_diffs)} team-matches where starters or bench differ (stored = FBref-era rows):")
+        for d in lineup_diffs:
+            log(f"  {d['match']} {d['side']}")
+            for key, label in (("starter_stored_only", "starter only in stored"), ("starter_espn_only", "starter only in ESPN"),
+                               ("bench_stored_only", "bench only in stored"), ("bench_espn_only", "bench only in ESPN")):
+                for x in d[key]:
+                    log(f"      {label:<24} {x}")
     if unresolved:
         log(f"\n{len(unresolved)} unresolved names (a Phase 4 write would have to create or alias these):")
         for u in unresolved[:60]:
@@ -575,7 +616,7 @@ def main():
     with open(os.path.join(OUT_DIR, "parity.json"), "w") as f:
         json.dump({"season": SEASON, "counters": dict(A), "unresolved": unresolved, "problems": problems,
                    "formation_pairs": {f"{a} -> {b}": c for (a, b), c in formation_pairs.items()},
-                   "resolution": dict(how)}, f, indent=1, default=str)
+                   "resolution": dict(how), "lineup_diffs": lineup_diffs}, f, indent=1, default=str)
 
     log("\nDone.")
 
