@@ -22,6 +22,14 @@ Three cases, per the classification worked out in conversation:
 is_new_to_team is always true for every row this script writes -- that's
 the entire premise of "promoted team" and "transfer in".
 
+NEW-PLAYER GUARD (added 2026-12-05): before a "new" row creates a players row, the name is checked against
+every existing player's fbref_name, espn_name and aliases, accent-insensitively, AND for near-duplicates where
+one name's words are all contained in the other's ("florentino" vs "florentino luis", "leo hjelde" vs
+"leo fuhr hjelde"). A near-duplicate is NOT created and NOT merged: it is printed as REVIEW and left out, because
+a short Transfermarkt name creating an empty second player is how four phantom duplicates reached the 2026-27
+ratings. Resolve each REVIEW line by hand, then either add the spelling to MANUAL_NAME_OVERRIDES (it is the same
+person) or re-run with ALLOW_NEW="name one,name two" (it really is a different person).
+
 Safe to re-run: every insert is guarded by a check for an existing
 season-2627 player_ratings row for that player, so a second run is a no-op
 rather than a duplicate.
@@ -48,6 +56,10 @@ SEASON = 2627
 DEFAULT_RATING_NO_CARD = 55
 INPUT_PATH = "import_data_consolidated.xlsx"
 TODAY = date.today().isoformat()
+# Comma-separated names (as in the spreadsheet) that were reviewed by hand and really are new people.
+ALLOW_NEW = {n.strip().lower() for n in os.environ.get("ALLOW_NEW", "").split(",") if n.strip()}
+NAME_TOKENS = []     # (token set, player id, display name), filled by load_player_index
+REVIEW = []
 
 # Real name mismatches that accent-stripping alone won't fix -- confirmed by hand.
 # Maps the name as it appears in the spreadsheet -> the real fbref_name in the DB.
@@ -134,9 +146,40 @@ def load_player_index(conn):
                ) as team_ids
         from players p
     """))
+    NAME_TOKENS.clear()
+    by_id = {}
     for row in rows:
-        index[accent_free(row.fbref_name)].append({"id": row.id, "team_ids": set(row.team_ids)})
+        entry = {"id": row.id, "team_ids": set(row.team_ids)}
+        by_id[row.id] = entry
+        index[accent_free(row.fbref_name)].append(entry)
+        NAME_TOKENS.append((set(accent_free(row.fbref_name).split()), row.id, row.fbref_name))
+    # espn_name and aliases point at the same player, so they must find him too
+    extra = conn.execute(text("""
+        select id as pid, espn_name as n from players where espn_name is not null
+        union
+        select player_id as pid, alias as n from player_aliases
+    """))
+    for r in extra:
+        entry = by_id.get(r.pid)
+        if entry is None or not r.n:
+            continue
+        key = accent_free(r.n)
+        if not any(e["id"] == r.pid for e in index[key]):
+            index[key].append(entry)
+        NAME_TOKENS.append((set(key.split()), r.pid, r.n))
     return index
+
+
+def near_duplicates(name):
+    """Existing players whose name shares every word with `name` (or the reverse): the short-name phantom case."""
+    toks = set(accent_free(name).split())
+    if not toks:
+        return []
+    out = {}
+    for etoks, pid, display in NAME_TOKENS:
+        if etoks and (toks <= etoks or etoks <= toks):
+            out[pid] = display
+    return sorted(out.values())
 
 
 def get_existing_player(player_index, name, team_id):
@@ -200,6 +243,14 @@ def process_row(conn, row, team_ids, player_index, stats):
 
     if row["case"] == "new":
         player_id = get_existing_player(player_index, row["name"], team_id)
+        if player_id is None and name_norm not in ALLOW_NEW:
+            similar = near_duplicates(row["name"])
+            if similar:
+                print(f"  REVIEW (not created): '{row['name']}' ({row['team']}) looks like existing player(s) {similar}. "
+                      f"Same person: add to MANUAL_NAME_OVERRIDES. Different person: re-run with ALLOW_NEW.")
+                REVIEW.append((row["name"], row["team"], similar))
+                stats["needs_review"] += 1
+                return
         if player_id is None:
             result = conn.execute(
                 text("""insert into players (fbref_name, birth_date)
@@ -253,7 +304,7 @@ if __name__ == "__main__":
     print(f"Loaded {len(rows)} total rows to process.")
 
     stats = {"players_created": 0, "ratings_created_new": 0, "ratings_created_transfer": 0,
-              "already_done": 0, "skipped": 0}
+              "already_done": 0, "skipped": 0, "needs_review": 0}
 
     with engine.begin() as conn:
         team_ids = get_team_ids(conn)
@@ -264,3 +315,8 @@ if __name__ == "__main__":
     print("\nDone.")
     for k, v in stats.items():
         print(f"  {k}: {v}")
+    if REVIEW:
+        print(f"\n{len(REVIEW)} name(s) NOT created because they look like existing players:")
+        for n, t, sim in REVIEW:
+            print(f"  {n} ({t}) ~ {sim}")
+        raise SystemExit(2)

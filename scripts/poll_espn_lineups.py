@@ -48,6 +48,8 @@ import urllib3
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 from sqlalchemy import create_engine, text
 
+from formation_map import to_fbref_formation
+
 DATABASE_URL = os.environ["DATABASE_URL"]
 engine = create_engine(DATABASE_URL, pool_pre_ping=True, pool_recycle=280)
 
@@ -299,7 +301,7 @@ def poll_match_for_lineup(engine, match_id, event_id, home_id, away_id, home_nam
             team_id = home_id if home_away == "home" else away_id
             is_home = home_away == "home"
             roster = team_roster.get("roster")
-            formation = team_roster.get("formation")
+            formation = to_fbref_formation(team_roster.get("formation"))  # FBref vocabulary, see formation_map.py
 
             if not roster:
                 print(f"  {home_name} vs {away_name}: no lineup posted yet for {home_away} side", flush=True)

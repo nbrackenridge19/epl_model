@@ -46,6 +46,8 @@ import requests
 import urllib3
 from sqlalchemy import create_engine, text
 
+from formation_map import to_fbref_formation
+
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 DATABASE_URL = os.environ["DATABASE_URL"]
@@ -53,6 +55,7 @@ SEASON = int(os.environ.get("SEASON", "2627"))
 DRY_RUN = os.environ.get("DRY_RUN", "true").strip().lower() != "false"
 MAX_MATCHES = int(os.environ["MAX_MATCHES"]) if os.environ.get("MAX_MATCHES", "").strip() else None
 OUT_DIR = os.environ.get("OUT_DIR", "ingest_out")
+INSPECT = [x.strip() for x in os.environ.get("INSPECT", "").split(",") if x.strip()]
 USE_PROXY = os.environ.get("ESPN_USE_PROXY", "false").strip().lower() == "true"
 PROXY_URL = os.environ.get("SCRAPERAPI_PROXY_URL") if USE_PROXY else None
 
@@ -192,15 +195,19 @@ def player_events(p):
 
 
 def derive_minutes(p):
-    """Minutes from the roster entry's own events, capped at 90 like the FBref figures stored today."""
+    """Minutes from the roster entry's own events, capped at 90 like the FBref figures stored today.
+    Starter: plays until his first event (substitution off or red card), else 90.
+    Bench:   comes on at his first substitution event and leaves at the NEXT event of either kind
+             (substituted off, or sent off), else plays to 90. A red card after coming on used to be ignored,
+             which turned Bentancur's 66'-78' (12 min) into 24 in the first parity run."""
     ev = [e for e in player_events(p) if e[1] is not None]
     if p.get("starter"):
         return min(ev[0][1], 90) if ev else 90
-    ins = [e for e in ev if e[0] == "sub"]
-    if not ins:
+    on_idx = next((i for i, e in enumerate(ev) if e[0] == "sub"), None)
+    if on_idx is None:
         return 0
-    start = min(ins[0][1], 90)
-    leave = min(ins[1][1], 90) if len(ins) > 1 else 90
+    start = min(ev[on_idx][1], 90)
+    leave = min(ev[on_idx + 1][1], 90) if len(ev) > on_idx + 1 else 90
     return max(leave - start, 0)
 
 
@@ -330,7 +337,33 @@ def load_stored(conn, match_id):
     return apps, {t: (f, p) for t, f, p in stats}
 
 
+def inspect_events(event_ids):
+    """Dump the raw roster events behind the derived minutes for given ESPN event ids. Read-only, no database."""
+    os.makedirs(OUT_DIR, exist_ok=True)
+    for eid in event_ids:
+        s = fetch_json("/summary", {"event": eid})
+        dump = []
+        for r in s.get("rosters") or []:
+            for p in r.get("roster") or []:
+                plays = p.get("plays") or []
+                if not plays and p.get("starter"):
+                    continue
+                dump.append({"side": r.get("homeAway"), "name": (p.get("athlete") or {}).get("fullName"),
+                             "starter": p.get("starter"), "derived_minutes": derive_minutes(p), "plays": plays})
+        path = os.path.join(OUT_DIR, f"inspect_{eid}.json")
+        with open(path, "w") as fh:
+            json.dump(dump, fh, indent=1)
+        log(f"INSPECT {eid}: {len(dump)} players with events (full detail in {path})")
+        for d in dump:
+            evs = [(("sub" if x.get("substitution") else "red" if x.get("redCard") else "yellow" if x.get("yellowCard") else "other"),
+                    (x.get("clock") or {}).get("displayValue")) for x in d["plays"]]
+            log(f"  {d['side']:<4} {'S' if d['starter'] else 'B'} {d['name']:<28} derived={d['derived_minutes']:>3}  events={evs}")
+
+
 def main():
+    if INSPECT:
+        inspect_events(INSPECT)
+        return
     log(f"ingest_espn_results season={SEASON} DRY_RUN={DRY_RUN} max_matches={MAX_MATCHES} proxy={bool(PROXY_URL)}")
     if not DRY_RUN:
         log("DRY_RUN=false: in Phase 2 the only write is matches.espn_event_id (NULL-only).")
@@ -452,7 +485,7 @@ def main():
                     team_min_diffs.append((abs(tot_e - tot_s) / tot_s, f"{tag} {side}", tot_e, tot_s))
 
                 sf, sp = stats.get(tid, (None, None))
-                ef = parsed["sides"][side]["formation"]
+                ef = to_fbref_formation(parsed["sides"][side]["formation"])   # FBref vocabulary wins
                 if sf and ef and sf != ef:
                     formation_pairs[(sf, ef)] += 1
                 A["formation_compared"] += 1 if (sf and ef) else 0
