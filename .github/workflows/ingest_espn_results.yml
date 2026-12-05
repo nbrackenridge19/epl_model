@@ -1,0 +1,53 @@
+name: ESPN results ingest (Phase 2 dry run and parity report)
+
+# Read-only. Compares what ESPN says about every match so far against the rows already in the database and
+# prints a PASS/FAIL parity report. The only write, and only when dry_run is unticked, is filling
+# matches.espn_event_id where it is empty. No score, lineup, minutes, possession or attendance row is changed.
+#
+# FIRST RUN: defaults (dry run, season 2627). Second run: season 2526 with max_matches 40, which checks
+# possession and attendance against FBref values (for 2627 those were filled from ESPN, so they match by design).
+on:
+  workflow_dispatch:
+    inputs:
+      season:
+        description: "Season code, e.g. 2627 or 2526"
+        type: string
+        default: "2627"
+      max_matches:
+        description: "Sample N matches spread across the season (empty = all)"
+        type: string
+        default: ""
+      dry_run:
+        description: "Tick = write nothing. Untick = also fill matches.espn_event_id"
+        type: boolean
+        default: true
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install requests "sqlalchemy<2.1" psycopg2-binary
+
+      - name: Run ESPN ingest (parity report)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          SEASON: ${{ inputs.season }}
+          MAX_MATCHES: ${{ inputs.max_matches }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: python scripts/ingest_espn_results.py
+
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: espn-ingest-report-${{ inputs.season }}
+          path: ingest_out/
+          if-no-files-found: ignore
