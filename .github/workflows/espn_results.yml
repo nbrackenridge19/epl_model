@@ -1,0 +1,97 @@
+name: ESPN results ingest
+
+# Writes match results from ESPN: score, formations, possession, attendance, and every player's role and minutes.
+# Replaces the FBref match scraper. No paid proxy; ESPN answers directly from the runner.
+#
+# Started three ways:
+#   1. The Cloudflare Worker sends "epl-results" at kickoff + 112, + 135 and + 180 minutes for every match (the
+#      primary path; see worker/src/plan.ts). Each run handles EVERY match that is final on ESPN and not yet in
+#      the database, so a late or repeated run simply finds nothing to do.
+#   2. A 3-hourly GitHub cron, as a backstop only (GitHub's scheduler has proved unreliable).
+#   3. By hand from the Actions tab. Manual runs default to a DRY RUN: they print what they would write.
+#
+# GO-LIVE SWITCH: scheduled and Worker-started runs write for real ONLY when the repository variable
+# ESPN_RESULTS_LIVE is "true" (Settings > Secrets and variables > Actions > Variables). Until then they run as
+# dry runs. Manual runs use their own dry_run tick box and ignore the variable.
+#
+# A run with any match it could not write (unresolved player name, lineup not 11, ESPN event missing) goes red
+# and leaves that match untouched. When something was written, bets are settled and the dashboard refreshed.
+on:
+  repository_dispatch:
+    types: [epl-results]
+  schedule:
+    - cron: "40 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Tick = print what would be written, change nothing"
+        type: boolean
+        default: true
+      match_id:
+        description: "Only this matches.id (empty = every pending match)"
+        type: string
+        default: ""
+      lookback_days:
+        description: "How many days back to look (empty = 3)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  actions: write   # lets the last step start settle_bets and the dashboard
+
+concurrency:
+  group: espn-results      # one run at a time; extra dispatches queue behind it
+  cancel-in-progress: false
+
+jobs:
+  results:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install requests "sqlalchemy<2.1" psycopg2-binary
+
+      - name: Decide dry run or live
+        id: mode
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            DRY="${{ inputs.dry_run }}"
+          elif [ "${{ vars.ESPN_RESULTS_LIVE }}" = "true" ]; then
+            DRY="false"
+          else
+            DRY="true"
+          fi
+          echo "dry_run=$DRY" >> "$GITHUB_OUTPUT"
+          echo "dry_run=$DRY (event: ${{ github.event_name }})"
+
+      - name: Ingest results from ESPN
+        id: ingest
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DRY_RUN: ${{ steps.mode.outputs.dry_run }}
+          MATCH_ID: ${{ inputs.match_id }}
+          LOOKBACK_DAYS: ${{ inputs.lookback_days }}
+        run: python scripts/espn_results.py
+
+      - name: Settle bets and refresh dashboard
+        if: always() && steps.ingest.outputs.wrote != '' && steps.ingest.outputs.wrote != '0'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run settle_bets.yml --repo "${{ github.repository }}"
+          gh workflow run generate_dashboard.yml --repo "${{ github.repository }}"
+
+      - name: Data health check
+        if: always() && steps.ingest.outputs.wrote != '' && steps.ingest.outputs.wrote != '0'
+        continue-on-error: true
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: python scripts/check_data_health.py
