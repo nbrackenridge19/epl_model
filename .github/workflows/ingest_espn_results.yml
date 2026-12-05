@@ -17,6 +17,10 @@ on:
         description: "Sample N matches spread across the season (empty = all)"
         type: string
         default: ""
+      inspect:
+        description: "Optional: ESPN event id(s), comma separated. Dumps raw roster events and minutes for those matches and exits (touches nothing)"
+        type: string
+        default: ""
       dry_run:
         description: "Tick = write nothing. Untick = also fill matches.espn_event_id"
         type: boolean
@@ -42,6 +46,7 @@ jobs:
           SEASON: ${{ inputs.season }}
           MAX_MATCHES: ${{ inputs.max_matches }}
           DRY_RUN: ${{ inputs.dry_run }}
+          INSPECT: ${{ inputs.inspect }}
         run: python scripts/ingest_espn_results.py
 
       - name: Keep the report
