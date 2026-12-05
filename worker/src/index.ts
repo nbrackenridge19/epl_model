@@ -7,8 +7,8 @@
 //   1. A Cloudflare cron trigger (wrangler.toml) fires the "epl-schedule" event every 30 minutes. That runs
 //      .github/workflows/epl_scheduler.yml, which reads kickoff times from the database and POSTs each one to
 //      /match/{match_id}/schedule on this Worker.
-//   2. The match's Durable Object stores four timed jobs (see plan.ts) and keeps a single alarm set to the earliest one.
-//   3. When an alarm fires, the Durable Object sends the job's repository_dispatch event ("epl-lineup" or "epl-odds")
+//   2. The match's Durable Object stores seven timed jobs (see plan.ts) and keeps a single alarm set to the earliest one.
+//   3. When an alarm fires, the Durable Object sends the job's repository_dispatch event ("epl-lineup", "epl-odds" or "epl-results")
 //      to GitHub, retrying a failed dispatch twice, 30 seconds apart.
 //
 // Endpoints (every one needs the header "Authorization: Bearer <SCHEDULE_SECRET>"):
@@ -16,7 +16,7 @@
 //   POST /match/{match_id}/schedule     body {"kickoff_iso": "2026-10-10T14:00:00Z"}  (re)sets that match's timers
 //   GET  /match/{match_id}/status       what is scheduled for that match and how each job went
 //   POST /match/{match_id}/trigger-now  body {"job": "lineup_primary"}  fires one job immediately, for recovery/testing
-//                                       (job: lineup_primary | odds_lineup_release | lineup_safety | odds_closing)
+//                                       (job: lineup_primary | odds_lineup_release | lineup_safety | odds_closing | results_primary | results_followup | results_late)
 
 import {
   Job,

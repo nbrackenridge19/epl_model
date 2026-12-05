@@ -1,12 +1,16 @@
 // Pure scheduling logic for the EPL trigger Worker (no Cloudflare APIs in here, so it can be unit tested).
 //
-// One match -> four timed jobs, all measured back from kickoff:
+// One match -> seven timed jobs, all measured from kickoff:
 //
 //   lineup_primary       T-50  starts the lineup job, which polls ESPN every 5 min until both lineups are posted
 //   odds_lineup_release  T-50  captures DraftKings odds, stored as line_type 'lineup_release' (the line bets use)
 //   lineup_safety        T-25  second lineup run; GitHub queues it behind the primary and it exits at once if the
 //                              primary already captured both lineups (only does real work if the primary crashed)
 //   odds_closing         T-5   captures DraftKings odds, stored as line_type 'closing' (kept for the data model)
+//   results_primary      T+112 starts the ESPN results ingest (espn_results.py). It writes every match ESPN reports
+//   results_followup     T+135 as final that the database does not have yet, so each run is idempotent and a later
+//   results_late         T+180 run simply finds nothing to do. Three tries cover stoppage time, delays and a late
+//                              ESPN "final" flag. The daily/3-hourly GitHub schedule is only the backstop.
 
 export const MIN = 60 * 1000;
 export const MAX_RETRIES = 2;
@@ -63,6 +67,30 @@ export function planJobs(matchId: string, kickoffMs: number): Job[] {
       at_ms: kickoffMs - 5 * MIN,
       expires_ms: kickoffMs,
     },
+    {
+      ...base,
+      key: "results_primary",
+      event_type: "epl-results",
+      payload: { match_id: matchId, attempt: "primary" },
+      at_ms: kickoffMs + 112 * MIN,
+      expires_ms: kickoffMs + 8 * 60 * MIN,
+    },
+    {
+      ...base,
+      key: "results_followup",
+      event_type: "epl-results",
+      payload: { match_id: matchId, attempt: "followup" },
+      at_ms: kickoffMs + 135 * MIN,
+      expires_ms: kickoffMs + 8 * 60 * MIN,
+    },
+    {
+      ...base,
+      key: "results_late",
+      event_type: "epl-results",
+      payload: { match_id: matchId, attempt: "late" },
+      at_ms: kickoffMs + 180 * MIN,
+      expires_ms: kickoffMs + 8 * 60 * MIN,
+    },
   ];
 }
 
@@ -75,6 +103,11 @@ export function reconcile(
   matchId: string,
 ): { jobs: Job[]; changed: boolean } {
   if (existingJobs && existingJobs.length > 0 && existingKickoffIso === newKickoffIso) {
+    // Same kickoff: keep every existing job exactly as it is, but add any job type introduced since this match was
+    // first scheduled (e.g. the results jobs), so matches already in the Worker pick them up without a reset.
+    const have = new Set(existingJobs.map((j) => j.key));
+    const added = planJobs(matchId, Date.parse(newKickoffIso)).filter((j) => !have.has(j.key));
+    if (added.length > 0) return { jobs: [...existingJobs, ...added], changed: true };
     return { jobs: existingJobs, changed: false };
   }
   return { jobs: planJobs(matchId, Date.parse(newKickoffIso)), changed: true };
