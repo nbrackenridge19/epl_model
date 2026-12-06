@@ -37,7 +37,6 @@ jobs:
       - name: Fill possession and attendance from ESPN
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          SCRAPERAPI_PROXY_URL: ${{ secrets.SCRAPERAPI_PROXY_URL }}
           # Scheduled runs write for real over the last 7 days; manual runs default to a dry run.
           DRY_RUN: ${{ github.event_name == 'schedule' && 'false' || inputs.dry_run }}
           LOOKBACK_DAYS: ${{ github.event_name == 'schedule' && '7' || inputs.lookback_days }}

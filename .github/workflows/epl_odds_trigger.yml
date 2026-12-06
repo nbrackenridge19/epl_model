@@ -59,7 +59,6 @@ jobs:
       - name: Capture odds
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          SCRAPERAPI_PROXY_URL: ${{ secrets.SCRAPERAPI_PROXY_URL }}
           ODDS_MODE: single
           MATCH_ID: ${{ github.event.client_payload.match_id || github.event.inputs.match_id }}
           LINE_TYPE: ${{ github.event.client_payload.line_type || github.event.inputs.line_type }}

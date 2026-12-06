@@ -54,7 +54,6 @@ jobs:
       - name: Capture lineup
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          SCRAPERAPI_PROXY_URL: ${{ secrets.SCRAPERAPI_PROXY_URL }}
           MATCH_ID: ${{ github.event.client_payload.match_id || github.event.inputs.match_id }}
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
         run: python scripts/poll_espn_lineups.py

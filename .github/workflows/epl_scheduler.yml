@@ -49,7 +49,6 @@ jobs:
       - name: Sync Worker timers with the fixture table
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          SCRAPERAPI_PROXY_URL: ${{ secrets.SCRAPERAPI_PROXY_URL }}
           WORKER_URL: ${{ secrets.WORKER_URL }}
           SCHEDULE_SECRET: ${{ secrets.SCHEDULE_SECRET }}
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
