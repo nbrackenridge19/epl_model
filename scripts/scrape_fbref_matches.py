@@ -621,7 +621,8 @@ def process_match(conn, teams, matches, report):
             insert into match_team_stats (match_id, team_id, is_home, goals_for, goals_against, formation)
             values (:match_id, :team_id, true, :gf, :ga, :formation)
             on conflict (match_id, team_id) do update
-                set goals_for = excluded.goals_for, goals_against = excluded.goals_against, formation = excluded.formation
+                set goals_for = excluded.goals_for, goals_against = excluded.goals_against, formation = excluded.formation,
+                    data_source = 'fbref'
         """),
         {"match_id": match_id, "team_id": home_id, "gf": data["home_goals"], "ga": data["away_goals"],
          "formation": data.get("home_formation")},
@@ -631,7 +632,8 @@ def process_match(conn, teams, matches, report):
             insert into match_team_stats (match_id, team_id, is_home, goals_for, goals_against, formation)
             values (:match_id, :team_id, false, :gf, :ga, :formation)
             on conflict (match_id, team_id) do update
-                set goals_for = excluded.goals_for, goals_against = excluded.goals_against, formation = excluded.formation
+                set goals_for = excluded.goals_for, goals_against = excluded.goals_against, formation = excluded.formation,
+                    data_source = 'fbref'
         """),
         {"match_id": match_id, "team_id": away_id, "gf": data["away_goals"], "ga": data["home_goals"],
          "formation": data.get("away_formation")},
@@ -649,7 +651,8 @@ def process_match(conn, teams, matches, report):
                 text("""
                     insert into player_match_appearances (match_id, player_id, team_id, status, minutes_played)
                     values (:match_id, :player_id, :team_id, :status, :minutes)
-                    on conflict (match_id, player_id) do update set status = excluded.status, minutes_played = excluded.minutes_played
+                    on conflict (match_id, player_id) do update set status = excluded.status, minutes_played = excluded.minutes_played,
+                        data_source = 'fbref'
                 """),
                 {"match_id": match_id, "player_id": player_id, "team_id": team_id, "status": row["status"], "minutes": row["minutes"]},
             )
