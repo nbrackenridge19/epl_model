@@ -1,5 +1,10 @@
 name: FBref match scraper
 
+# MANUAL ONLY since the ESPN results ingest went live (espn_results.yml, 2026-12-06). It no longer runs on a
+# schedule. It is kept as the rollback: running it by hand re-writes a match from FBref and stamps those rows
+# data_source = 'fbref' again, so any match can be switched back to the FBref version. Do not re-enable the
+# schedule while ESPN_RESULTS_LIVE is true: a daily FBref re-check would overwrite ESPN-written matches.
+
 # FBref doesn't publish match reports until the morning after -- this
 # runs once daily, mid-morning UK time, to catch anything from the
 # previous day(s) of matches. cron times are always UTC; 8:00 UTC is
@@ -9,8 +14,6 @@ name: FBref match scraper
 # no-flag request was failing ~97% of the time from 2026-10-27 onward).
 # Manual runs can pick "none" to test the no-flag request instead.
 on:
-  schedule:
-    - cron: "0 8 * * *"
   workflow_dispatch:  # lets you trigger a manual run from the Actions tab
     inputs:
       schedule_tier:
