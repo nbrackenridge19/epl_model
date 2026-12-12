@@ -14,7 +14,7 @@ permissions:
   contents: write
 
 # The timed lineup/odds workflows also start this workflow, so make sure two runs never overlap and
-# race each other to push docs/index.html.
+# race each other to push the page.
 concurrency:
   group: dashboard
   cancel-in-progress: false
@@ -52,7 +52,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add docs/index.html
+          git add docs  # index.html plus seasons/*.json for the season dropdown
           git diff --staged --quiet && exit 0
           git commit -m "Update dashboard"
           # Rebase onto whatever landed on main during this run (e.g. a manual push)
