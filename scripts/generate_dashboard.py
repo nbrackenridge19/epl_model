@@ -42,36 +42,33 @@ SETUP:
 
 Set DATABASE_URL the same way as the other scripts.
 
-DASHBOARD LAYOUT (restructured 2026-10-09 to mirror nhl_generate_dashboard.py)
+DASHBOARD LAYOUT (tabbed layout ported from nhl_generate_dashboard.py, 2026-12-12)
 --------------------------------------------------------------------------
-Betting logic above is unchanged. Only the page was rebuilt. Sections, top to bottom:
+Betting logic is unchanged. The page is a title, a render time, the "Needs attention" box and six tabs
+(sticky tab bar, the URL hash remembers the tab, left/right arrow keys switch):
 
-- Header + "Needs attention" callout: the three former warning banners (missing xG,
-  missing ratings, starter count != 11) merged into one box. Turns red if any
-  team-match has a bad starter count (the ESPN-parsing class of problem), amber otherwise.
-- Current / Next matchweek: replaces "Today's matches". Titled "Current matchweek" while that round is in
-  progress (some games done, some not) and "Next matchweek" between rounds. Same two-rows-per-game layout as the
-  NHL page (dashed rule between the two teams, thick rule closing out the game), home row first.
-  Columns: Date, Kickoff (ET), Matchup (Away @ Home), Team, Bet?, $ Amount, Model %, Market %, Delta,
-  Lineup check. Date, Kickoff and Matchup are merged cells (not repeated per row); kickoff is stored in UTC
-  and shown in Eastern time. Bet? shows BET plus the moneyline it is struck at (e.g. BET +180), or the reason
-  there is no bet (pass, too early, outside betting band, awaiting lineup odds, ...).
-  Only games that have not been played yet are listed: once kickoff + PLAYED_AFTER (3h) has passed a game moves
-  to the results blocks, with its score shown as "awaiting result" until the FBref scraper has marked it
-  completed. The betting loop also never rewrites a bet row after kickoff.
-- <season> at a glance: one summary row for the detail season (same columns as Past seasons,
-  incl. Wallet Return).
-- <season> wallet & LogLoss over time: inline SVG (wallet $ + cumulative average LL delta on
-  one panel, daily $ result bars below), x axis spans the whole season's fixture list.
-- Last matchweek: replaces "Yesterday's games". One collapsible block, same as a row in
-  "by matchweek".
-- <season> by matchweek / by team: collapsible blocks. Each block's summary row shows
-  Bets, Record, Wagered, Profit, Return and LogLoss (model / market / delta) twice -- over the
-  bets placed and over all games -- and opens to a "Bets placed" and an "All games" table.
-  Game tables are one row per game, away side first, with the score (A-H), wager & result (bets only),
-  and a Model Result / Market Result column each (check / x / dash, see "Picks correct" below).
-- Past seasons: walk-forward backtest rows from season_backtests, chained from a $2,500 start in
-  2020-21 (Start Bank, End Bank, Wallet Return columns).
+- Matchweek: the current matchweek while that round is in progress (some games done, some not), otherwise the
+  next one. Two rows per game, home first, with merged Date / Kickoff (ET) / Matchup cells. Rows with a bet
+  are tinted. The model's implied moneyline sits under Model %, the actual moneyline under Market %. Only games
+  not yet played are listed: once kickoff + PLAYED_AFTER (3h) has passed a game moves to the results tabs,
+  shown as "awaiting result" until it is marked completed. The betting loop also never rewrites a bet row
+  after kickoff.
+- Last matchweek: one block, same as a row in "By matchweek", opened fully.
+- Season summary: the at-a-glance row and the wallet & LogLoss chart (inline SVG: wallet $ and cumulative
+  average LL delta, daily $ result bars below, x axis spanning the whole fixture list). Hovering or tapping a
+  daily bar shows that day's record, result, bank, LogLoss and each bet.
+- By matchweek / By team: collapsible blocks with Bets, Record, Wagered, Profit, Return, Picks Correct and
+  LogLoss (model / market / delta) over the bets placed and over all games. Each opens to a "Bets placed" and
+  an "All games" table: one row per game, away side first, score (A-H), wager & result, and a Model Result /
+  Market Result column (see "Picks correct" below).
+- Past seasons: walk-forward backtest, in the same grid, chained from a $2,500 start in 2020-21 (Start Bank,
+  End Bank, Wallet Return).
+
+Season dropdown (Season summary, By matchweek, By team): the current season uses real bets and live model
+figures, as before. Every other season in the list comes from the walk-forward backtest's game rows
+(backtest_games, written by backtest_seasons.py), shown from a fresh $2,500 -- so record, return and LogLoss
+match the Past seasons tab, while Wagered / Profit do not (that tab compounds). Each non-default season is
+written to docs/seasons/<season>.json and loaded when picked, so the workflow must commit that folder too.
 
 Matchweek definitions (see get_matchweek_context). Matchweek NUMBERS are used, not dates,
 because postponed matches keep their original matchweek number but get a new date (2025-26
@@ -80,13 +77,13 @@ matchweek 31 spans Feb-May):
   - next matchweek = lowest matchweek number >= that with a match not yet completed.
     If that is the same matchweek (a round in progress), it IS the "next (or current)"
     matchweek and "last matchweek" falls back to the previous round.
-Any match with a posted lineup, or kicking off today, is also listed in the next-matchweek
+Any match with a posted lineup, or kicking off today, is also listed in the matchweek
 table (the candidate set the betting loop has always used), so nothing the loop evaluates
 is hidden.
 
-Detail season: the season shown in the at-a-glance row, chart and drilldowns is whichever
-season has the most recent completed match, so it flips to the new season by itself when
-that season's first match finishes. Override with the DETAIL_SEASON env var (e.g. 2526).
+Detail season: the season the page opens on is whichever season has the most recent completed
+match, so it flips to the new season by itself when that season's first match finishes.
+Override with the DETAIL_SEASON env var (e.g. 2526).
 
 Bank: in-year. Every season starts at STARTING_BANKROLL ($2,500) and compounds only with that
 season's own settled bets. Wallet Return = (ending bank - starting bank) / starting bank.
@@ -100,25 +97,23 @@ re-run needed. Start Bank / End Bank / Wagered / Profit are the chained figures;
 cumulative return on the original $2,500. This is separate from 2026-27, whose bank is $2,500
 for the actual betting decisions.
 
-Picks correct: each matchweek and team block also shows how many games the model and the
-market picked right (the side with the higher probability is the pick; ties go to home; a draw
-counts against whichever side was picked) -- same definition as the old matchweek summaries.
-Games where either side lacks a probability are left out of that block's denominator.
-The Model Result / Market Result columns in every game table (Bets placed and All games, in the
-by-matchweek, by-team and Last matchweek blocks) show the same per-game verdict (check = the picked side won,
-x = it did not, dash = no pick could be judged), so the x/y counts tie out to the rows below.
+Picks correct: the model and the market each "pick" the side with the higher probability (ties go to home);
+a draw counts against whichever side was picked. Games where either side lacks a probability are left out of
+that block's denominator. The Model Result / Market Result columns show the same per-game verdict (check = the
+picked side won, x = it did not, dash = no pick could be judged), so the x/y counts tie out to the rows below.
 
 Dollar amounts are shown in whole dollars throughout; decimals are kept only for LogLoss, return % and
 Model / Market %. The Updated stamp is Eastern time, 12-hour.
 
-All figures for the detail season come from the real `bets` table (stake, outcome, profit);
-Model % / Market % / LogLoss are recomputed live, as before.
+All figures for the current season come from the real `bets` table (stake, outcome, profit);
+its Model % / Market % / LogLoss are recomputed live, as before.
 """
 
 import os
 import re
 import math
 import json
+import html as html_lib
 from datetime import datetime, time as dtime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -150,6 +145,7 @@ CHAIN_START_BANKROLL = 2500.00
 # can't be parsed. See chain_backtest_seasons for why rescaling those figures is exact.
 BACKTEST_BASE_BANKROLL = 2176.93
 OUTPUT_PATH = "docs/index.html"  # GitHub Pages serves from /docs by default
+SEASONS_DIR = "docs/seasons"  # one json per season other than the default one, loaded by the season dropdown
 
 # matches.kickoff_time is stored as UTC (epl_scheduler.py reads it as `(match_date + kickoff_time) at time zone 'UTC'`).
 EASTERN = ZoneInfo("America/New_York")
@@ -829,6 +825,51 @@ def get_season_summaries(engine):
     return chain_backtest_seasons(summaries)
 
 
+def get_backtest_instances(engine, season_summaries):
+    """{season: [instance]} from backtest_games, shaped like get_completed_match_results so the same rendering
+    code applies. Stakes and profits are rescaled from the backtest's per-season starting bank to
+    STARTING_BANKROLL (exact, see chain_backtest_seasons). Empty until backtest_seasons.py has written rows."""
+    scale = {s["season"]: STARTING_BANKROLL / s["base_bankroll"] for s in season_summaries}
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text("""
+                select g.season, g.match_id, m.matchweek, m.match_date, m.kickoff_time, t.code, o.code,
+                       (g.team_id = m.home_team_id) as is_home, m.home_goals, m.away_goals,
+                       g.model_prob, g.market_prob, g.status, g.stake, g.outcome, g.profit
+                from backtest_games g
+                join matches m on m.id = g.match_id
+                join teams t on t.id = g.team_id
+                join teams o on o.id = case when g.team_id = m.home_team_id then m.away_team_id
+                                            else m.home_team_id end
+                order by g.season, m.match_date, g.match_id, g.team_id
+            """)
+        ).fetchall()
+    out = {}
+    for (season, match_id, matchweek, match_date, kickoff, team, opp, is_home, home_goals, away_goals,
+         model_prob, market_prob, status, stake, outcome, profit) in rows:
+        if season not in scale:
+            continue
+        model_prob = float(model_prob) if model_prob is not None else None
+        market_prob = float(market_prob) if market_prob is not None else None
+        win = logloss = vlogloss = None
+        if home_goals is not None and away_goals is not None:
+            win = home_goals > away_goals if is_home else away_goals > home_goals
+            y = 1.0 if win else 0.0
+            logloss, vlogloss = _logloss(model_prob, y), _logloss(market_prob, y)
+        fired = status == "bet"
+        out.setdefault(season, []).append({
+            "game_id": match_id, "matchweek": matchweek, "season": season, "date": match_date,
+            "kickoff": kickoff, "team": team, "opp": opp, "home": is_home,
+            "win": win, "result_known": win is not None,
+            "model_pct": model_prob, "mlpct": market_prob, "logloss": logloss, "vlogloss": vlogloss,
+            "bets_fire": fired, "stake_dollar": float(stake or 0) * scale[season] if fired else 0.0,
+            "bet_outcome": outcome if fired else None,
+            "profit_dollar": float(profit or 0) * scale[season] if fired else None,
+            "home_goals": home_goals, "away_goals": away_goals,
+        })
+    return out
+
+
 def chain_backtest_seasons(summaries, start_bank=CHAIN_START_BANKROLL):
     """Carries each season's ending bank into the next, starting from start_bank at the first season.
 
@@ -977,47 +1018,87 @@ def pick_accuracy(pairs):
 
 # --------------------------- rendering ---------------------------
 
-STYLE = (
-    "body { font-family: -apple-system, sans-serif; max-width: 1200px; margin: 0 auto; "
-    "padding: 16px; background: #fafafa; color: #4a4a4a; } "
-    "h1 { font-size: 20px; } h2 { font-size: 16px; margin-top: 28px; } "
-    ".meta { color: #666; font-size: 13px; margin-bottom: 16px; } "
-    "table { width: 100%; border-collapse: collapse; background: white; border-radius: 8px; "
-    "overflow: hidden; margin-bottom: 8px; } "
-    "th, td { padding: 10px 8px; text-align: left; font-size: 14px; border-bottom: 1px solid #eee; } "
-    "th { background: #f0f0f0; font-size: 12px; text-transform: uppercase; } "
-    ".tag { color: #999; font-size: 11px; } "
-    ".scroll-wrap { overflow-x: auto; margin-bottom: 8px; } "
-    ".row-grid { display: grid; gap: 4px 10px; align-items: center; padding: 8px 12px; "
-    "font-size: 12px; min-width: 920px; } "
-    ".row-grid > div { white-space: nowrap; } "
-    ".group-head, .col-head { background: #f0f0f0; font-weight: 600; text-transform: uppercase; "
-    "font-size: 10px; color: #555; } "
-    ".group-head { padding-bottom: 0; } "
-    ".col-head { padding-top: 2px; border-radius: 8px 8px 0 0; } "
-    ".group-label { text-align: center; border-bottom: 1px solid #ddd; padding-bottom: 2px; } "
-    ".block { background: white; border-radius: 0 0 8px 8px; margin-bottom: 8px; overflow: hidden; "
-    "border-top: 1px solid #eee; } "
-    ".block:first-of-type { border-top: none; } "
-    ".block > summary { cursor: pointer; list-style: none; } "
-    ".block > summary::-webkit-details-marker { display: none; } "
-    ".block > summary::before { content: '\\25B8'; margin-right: 4px; color: #999; } "
-    ".block[open] > summary::before { content: '\\25BE'; } "
-    ".block-title { font-weight: 700; } "
-    ".nested { margin: 0 12px 10px; border: 1px solid #eee; border-radius: 6px; overflow: hidden; } "
-    ".nested summary { padding: 8px 10px; cursor: pointer; list-style: none; font-size: 12px; "
-    "font-weight: 600; color: #444; background: #fbfbfb; } "
-    ".nested summary::-webkit-details-marker { display: none; } "
-    ".nested summary::before { content: '\\25B8'; margin-right: 4px; color: #999; } "
-    ".nested[open] summary::before { content: '\\25BE'; } "
-    "table.upcoming tr.team-top td { border-bottom: 1px dashed #aaa; } "
-    "table.upcoming tr.game-end td { border-bottom: 3px solid #8a8f98; } "
-    "table.upcoming tr.team-top td.merged, table.upcoming tr.game-end td.merged "
-    "{ border-bottom: 3px solid #8a8f98; vertical-align: middle; } "
-    "table.detail { border-radius: 0; margin: 0; box-shadow: none; } "
-    "table.detail th, table.detail td { padding: 8px; white-space: nowrap; } "
-    "@media (max-width: 480px) { th, td { font-size: 12px; padding: 8px 4px; } }"
-)
+STYLE = """
+:root{--ice:#eef3f8;--sheet:#fff;--ink:#16233b;--muted:#66758c;--faint:#8591a3;--rule:#e3e9f1;--navy:#1b2a49;
+--navy-ink:#d6e0f2;--blue:#2f6fd0;--tint:#f4f7fb;--bet:#eaf7ef;--line-soft:#cdd7e6}
+*{box-sizing:border-box}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+max-width:1200px;margin:0 auto;padding:0 16px 40px;background:var(--ice);color:var(--ink);
+font-variant-numeric:tabular-nums;-webkit-text-size-adjust:100%}
+.top{display:flex;align-items:baseline;gap:6px 14px;flex-wrap:wrap;padding:18px 0 8px}
+.top h1{font-size:22px;margin:0;font-weight:700;letter-spacing:-.01em;color:var(--navy)}
+.stamp{font-size:13px;color:var(--muted)}
+.tabbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;position:sticky;top:0;z-index:5;
+background:var(--ice);padding:8px 0 10px}
+.tabs{display:flex;gap:4px;overflow-x:auto;max-width:100%;scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
+.tab{appearance:none;border:0;background:transparent;font:inherit;font-size:14px;font-weight:600;color:var(--muted);
+padding:8px 14px;border-radius:999px;cursor:pointer;white-space:nowrap}
+.tab:hover{color:var(--navy);background:#dfe8f3}
+.tab[aria-selected=true]{background:var(--navy);color:#fff}
+.tab .sub{font-weight:500;opacity:.8;margin-left:5px;font-size:12px}
+.tab:focus-visible,.season-pick select:focus-visible,.nested summary:focus-visible,.block>summary:focus-visible
+{outline:2px solid var(--blue);outline-offset:2px}
+.season-pick{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);white-space:nowrap}
+.season-pick[hidden]{display:none}
+.season-pick select{font:inherit;font-size:14px;font-weight:600;color:var(--navy);background:#fff;
+border:1px solid #cfd9e8;border-radius:8px;padding:6px 10px}
+.js .panel{display:none}
+.js .panel.active{display:block}
+h2{font-size:16px;font-weight:650;margin:22px 0 10px;color:var(--ink)}
+.panel>h2:first-child,.season-content>h2:first-child{margin-top:6px}
+.meta{color:var(--muted);font-size:13px;margin:0 0 10px}
+.tag{color:var(--muted);font-size:11px}
+.ml{color:var(--faint);font-size:11px;font-style:italic;font-weight:400}
+.scroll-wrap{overflow-x:auto;margin-bottom:12px;background:var(--sheet);border-radius:10px;
+box-shadow:0 1px 2px rgba(22,35,59,.06),0 4px 14px rgba(22,35,59,.05)}
+table{width:100%;border-collapse:collapse;background:var(--sheet)}
+th,td{padding:10px 10px;text-align:left;font-size:14px;border-bottom:1px solid var(--rule)}
+th{background:var(--navy);color:var(--navy-ink);font-size:12.5px;font-weight:600;white-space:nowrap}
+tr:last-child>td{border-bottom:0}
+table.upcoming td{vertical-align:middle}
+table.upcoming tr.team-top td{border-bottom:1px dashed #b9c4d6}
+table.upcoming tr.game-end td{border-bottom:3px solid var(--line-soft)}
+table.upcoming tr.team-top td.merged,table.upcoming tr.game-end td.merged
+{border-bottom:3px solid var(--line-soft);font-weight:600}
+table.upcoming td.merged,table.upcoming td.nw{white-space:nowrap}
+table.upcoming tr.bet td:not(.merged){background:var(--bet)}
+.row-grid{display:grid;gap:4px 10px;align-items:center;padding:10px 14px;font-size:13px}
+.row-grid>div{white-space:nowrap}
+.group-head,.col-head{background:var(--navy);color:var(--navy-ink);font-weight:600;font-size:11.5px}
+.group-head{padding-bottom:0}
+.col-head{padding-top:4px}
+.group-label{text-align:center;border-bottom:1px solid rgba(214,224,242,.35);padding-bottom:3px}
+.block{background:var(--sheet);border-top:1px solid var(--rule)}
+.block:first-of-type{border-top:none}
+.block>.row-grid+.row-grid{border-top:1px solid var(--rule)}
+.block>summary{cursor:pointer;list-style:none;position:relative}
+.block>summary::-webkit-details-marker{display:none}
+.block>summary::before{content:'';position:absolute;left:5px;top:50%;margin-top:-4px;border-style:solid;
+border-width:4px 0 4px 6px;border-color:transparent transparent transparent var(--faint)}
+.block[open]>summary::before{margin-top:-2px;border-width:6px 4px 0 4px;border-color:var(--faint) transparent transparent transparent}
+.block>summary .row-grid>div:first-child{padding-left:8px}
+.block:hover>summary{background:#f8fafd}
+.block-title{font-weight:700}
+.nested{margin:0 14px 12px;border:1px solid var(--rule);border-radius:8px;overflow:hidden}
+.nested summary{padding:9px 12px;cursor:pointer;list-style:none;font-size:13px;font-weight:600;color:var(--ink);
+background:var(--tint)}
+.nested summary::-webkit-details-marker{display:none}
+.nested summary::before{content:'';display:inline-block;vertical-align:middle;margin:-2px 8px 0 0;border-style:solid;
+border-width:4px 0 4px 6px;border-color:transparent transparent transparent var(--faint)}
+.nested[open] summary::before{border-width:6px 4px 0 4px;border-color:var(--faint) transparent transparent transparent}
+.nested .scroll-wrap{box-shadow:none;border-radius:0;margin:0}
+table.detail{border-radius:0;margin:0;box-shadow:none}
+table.detail th{background:#e9eff8;color:var(--ink)}
+table.detail th,table.detail td{padding:8px 10px;white-space:nowrap}
+.chart{display:block;width:100%;height:auto;background:#fff;border-radius:10px;margin-bottom:12px;
+box-shadow:0 1px 2px rgba(22,35,59,.06),0 4px 14px rgba(22,35,59,.05)}
+.attn{border:1px solid #e0b252;background:#fff8e6;padding:9px 14px;margin:2px 0 6px;border-radius:8px;font-size:13.5px}
+.attn.red{border-color:#dc3545;background:#f8d7da}
+.day-tip{position:fixed;display:none;z-index:10;background:#16233b;color:#fff;font-size:12px;line-height:1.5;
+padding:8px 10px;border-radius:6px;pointer-events:none;max-width:320px;box-shadow:0 2px 10px rgba(0,0,0,.3)}
+@media (max-width:480px){th,td{font-size:12.5px;padding:8px 6px}body{padding:0 10px 32px}.top h1{font-size:19px}}
+"""
 
 
 def logloss_delta_bg(delta, scale=0.04):
@@ -1038,48 +1119,122 @@ def money(v, decimals=0):
     return f"{'+' if r >= 0 else '-'}${abs(r):,.{decimals}f}"
 
 
-def summary_row_html(label, s, wallet_return_pct=None, bold=False, ll_title=None, banks=None):
-    win_pct = f"{s['wins'] / s['bets_placed']:.0%}" if s["bets_placed"] else "-"
-    profit_color = "#1a7f37" if s["profit"] >= 0 else "#c0392b"
-    return_str = f"{s['return_pct']:+.1%}" if s["return_pct"] is not None else "-"
-    model_ll = f"{s['model_logloss']:.3f}" if s["model_logloss"] is not None else "-"
-    market_ll = f"{s['market_logloss']:.3f}" if s["market_logloss"] is not None else "-"
-    delta = (s["model_logloss"] - s["market_logloss"]) if (
-        s["model_logloss"] is not None and s["market_logloss"] is not None) else None
-    delta_str = f"{delta:+.3f}" if delta is not None else "-"
-    if wallet_return_pct is not None:
-        wr_color = "#1a7f37" if wallet_return_pct >= 0 else "#c0392b"
-        wallet_cell = f"<td><span style=\"color:{wr_color}; font-weight:600;\">{wallet_return_pct:+.1%}</span></td>"
-    else:
-        wallet_cell = "<td>-</td>"
-    bank_cells = f"<td>${banks[0]:,.0f}</td><td>${banks[1]:,.0f}</td>" if banks else ""
-    style = "font-weight:700; border-top:2px solid #ccc;" if bold else ""
-    title = f" title=\"{ll_title}\"" if ll_title else ""
-    return (
-        f"<tr style=\"{style}\">"
-        f"<td>{label}</td><td>{s['bets_placed']}</td>"
-        f"<td>{s['wins']}-{s['losses']} ({win_pct})</td>"
-        f"<td>${s['wagered']:,.0f}</td>"
-        f"<td><span style=\"color:{profit_color}; font-weight:600;\">{money(s['profit'])}</span></td>"
-        f"<td>{return_str}</td>"
-        f"{bank_cells}"
-        f"{wallet_cell}"
-        f"<td{title}>{model_ll}</td><td{title}>{market_ll}</td>"
-        f"<td style=\"{logloss_delta_bg(delta)}\">{delta_str}</td>"
-        "</tr>"
-    )
+def ml_from_prob(p):
+    """American moneyline implied by a win probability, rounded to a whole number."""
+    if p is None or not (0.0 < p < 1.0):
+        return None
+    return -round(100.0 * p / (1.0 - p)) if p > 0.5 else round(100.0 * (1.0 - p) / p)
 
 
-def summary_table_html(header_label, rows_html, bank_cols=False):
-    bank_heads = "<th>Start Bank</th><th>End Bank</th>" if bank_cols else ""
-    return (
-        f"<div class=\"scroll-wrap\"><table><tr><th>{header_label}</th><th>Bets</th><th>Record</th>"
-        "<th>Wagered</th><th>Profit</th><th>Return</th>"
-        f"{bank_heads}"
-        "<th>Wallet Return</th>"
-        "<th>LogLoss</th><th>Mkt LogLoss</th><th>LL &Delta;</th></tr>"
-        f"{rows_html}</table></div>"
-    )
+def fmt_ml(ml):
+    ml = round(float(ml))
+    return f"{'+' if ml > 0 else '-' if ml < 0 else ''}{abs(ml)}"
+
+
+def ml_sub(ml, title):
+    """Small, light, italic line printed under a probability."""
+    if ml is None:
+        return ""
+    return f"<br><span class=\"ml\" title=\"{title}\">{fmt_ml(ml)}</span>"
+
+
+def build_day_tips(bank_days, instances):
+    """{date: tooltip html} for every day on the daily-result chart: that day's record, dollars, return, bank,
+    LogLoss (bets placed and all games) and each bet."""
+    by_date = group_by(instances, lambda x: x["date"])
+
+    def ll_line(label, ll, vll):
+        if ll is None or vll is None:
+            return f"<div>{label}: -</div>"
+        return f"<div>{label}: {ll:.3f} vs mkt {vll:.3f} ({ll - vll:+.3f})</div>"
+
+    tips = {}
+    for d, bank_end, result in bank_days:
+        # games still awaiting a score are left out, matching what build_bank_days counts
+        xs = [x for x in by_date.get(d, []) if x.get("result_known", True)]
+        day = aggregate(xs)
+        n_games = len({x["game_id"] for x in xs})
+        color = "#7ee2a0" if result >= 0 else "#ff8a80"
+        ret = f" ({day['return_pct']:+.1%} on ${day['wagered']:,.0f})" if day["return_pct"] is not None else ""
+        parts = [f"<div><b>{d.strftime('%a, %b')} {d.day}</b></div>",
+                 f"<div>Bets: {day['bets_placed']} ({day['wins']}-{day['losses']}) &middot; {n_games} games played</div>",
+                 f"<div>Result: <span style=\"color:{color}; font-weight:600;\">{money(result)}</span>{ret}</div>",
+                 f"<div>Bank after: ${bank_end:,.0f}</div>",
+                 ll_line("LogLoss, bets", day["bet_model_logloss"], day["bet_market_logloss"]),
+                 ll_line(f"LogLoss, all {n_games} games", day["all_model_logloss"], day["all_market_logloss"])]
+        bets = sorted((x for x in xs if x["bets_fire"]), key=lambda x: (x["team"], str(x["game_id"])))
+        if bets:
+            parts.append("<div style=\"margin-top:4px; border-top:1px solid #555; padding-top:4px;\"></div>")
+        for x in bets:
+            if x["bet_outcome"] in ("win", "loss"):
+                won = x["bet_outcome"] == "win"
+                c = "#7ee2a0" if won else "#ff8a80"
+                verdict = f"{'won' if won else 'lost'} {money(x['profit_dollar'] or 0.0)}"
+            else:
+                c, verdict = "#ffd479", "pending"
+            parts.append(f"<div>{html_lib.escape(x['team'].upper())} ${x['stake_dollar']:,.0f} &mdash; "
+                         f"<span style=\"color:{c};\">{verdict}</span></div>")
+        tips[d] = "".join(parts)
+    return tips
+
+
+SITE_JS = """(function(){
+var IDS=['matchweek','last','summary','week','team','past'],SEASON_TABS={summary:1,week:1,team:1};
+var tabs=[].slice.call(document.querySelectorAll('.tab')),panels={},pick=document.getElementById('season-pick'),
+sel=document.getElementById('season-select'),tip=document.getElementById('day-tip');
+IDS.forEach(function(id){panels[id]=document.getElementById('panel-'+id);});
+function hideTip(){tip.style.display='none';[].forEach.call(document.querySelectorAll('.day-hl'),
+function(h){h.setAttribute('visibility','hidden');});}
+function show(id,write){
+if(!panels[id])id='matchweek';hideTip();
+tabs.forEach(function(t){var on=t.getAttribute('data-tab')===id;t.setAttribute('aria-selected',on?'true':'false');
+t.tabIndex=on?0:-1;});
+IDS.forEach(function(k){panels[k].classList.toggle('active',k===id);});
+if(pick)pick.hidden=!SEASON_TABS[id];
+if(write&&history.replaceState)history.replaceState(null,'','#'+id);}
+tabs.forEach(function(t,i){
+t.addEventListener('click',function(){show(t.getAttribute('data-tab'),true);});
+t.addEventListener('keydown',function(e){var d=e.key==='ArrowRight'?1:(e.key==='ArrowLeft'?-1:0);if(!d)return;
+var n=tabs[(i+d+tabs.length)%tabs.length];n.focus();show(n.getAttribute('data-tab'),true);e.preventDefault();});});
+window.addEventListener('hashchange',function(){show(location.hash.slice(1),false);});
+show(location.hash.slice(1),false);
+if(sel){
+var holders={},cache={};
+['summary','week','team'].forEach(function(k){holders[k]=document.querySelector('.season-content[data-part="'+k+'"]');});
+cache[sel.getAttribute('data-default')]={summary:holders.summary.innerHTML,week:holders.week.innerHTML,
+team:holders.team.innerHTML};
+var apply=function(p){hideTip();for(var k in holders)holders[k].innerHTML=p[k];};
+var msg=function(t){for(var k in holders)holders[k].innerHTML='<p class="meta">'+t+'</p>';};
+var load=function(){
+var s=sel.value;if(cache[s]){apply(cache[s]);return;}
+msg('Loading season...');
+fetch(new URL('seasons/'+s+'.json',document.baseURI)).then(function(r){if(!r.ok)throw 0;return r.json();})
+.then(function(p){cache[s]=p;if(sel.value===s)apply(p);})
+.catch(function(){if(sel.value===s)msg('Could not load that season. Reload the page and try again.');});};
+sel.addEventListener('change',load);
+if(sel.value!==sel.getAttribute('data-default'))load();}
+var pts=new WeakMap();
+function info(svg){var d=pts.get(svg);if(!d){try{d={p:JSON.parse(svg.getAttribute('data-points')),
+r:parseFloat(svg.getAttribute('data-radius'))||6};}catch(e){d={p:[],r:6};}pts.set(svg,d);}return d;}
+function isHit(el){return el&&el.classList&&el.classList.contains('day-hit');}
+function showTip(ev){
+if(!isHit(ev.target))return;
+var svg=ev.target.ownerSVGElement,d=info(svg),m=svg.getScreenCTM();if(!m)return;
+var pt=svg.createSVGPoint();pt.x=ev.clientX;pt.y=ev.clientY;
+var x=pt.matrixTransform(m.inverse()).x,best=null,bd=1e9;
+for(var i=0;i<d.p.length;i++){var dd=Math.abs(d.p[i].x-x);if(dd<bd){bd=dd;best=d.p[i];}}
+if(!best||bd>d.r){hideTip();return;}
+tip.innerHTML=best.html;tip.style.display='block';
+var hl=svg.querySelector('.day-hl');
+if(hl){hl.setAttribute('x',best.x-parseFloat(hl.getAttribute('width'))/2);hl.setAttribute('visibility','visible');}
+var pad=14,w=tip.offsetWidth,h=tip.offsetHeight,tx=ev.clientX+pad,ty=ev.clientY+pad;
+if(tx+w>window.innerWidth-4)tx=ev.clientX-w-pad;
+if(ty+h>window.innerHeight-4)ty=ev.clientY-h-pad;
+tip.style.left=Math.max(4,tx)+'px';tip.style.top=Math.max(4,ty)+'px';}
+document.addEventListener('pointermove',showTip);
+document.addEventListener('pointerdown',function(ev){if(isHit(ev.target))showTip(ev);else hideTip();});
+document.addEventListener('pointerout',function(ev){if(ev.pointerType==='mouse'&&isHit(ev.target))hideTip();});
+})();"""
 
 
 def _nice_axis(lo, hi, min_span, n_ticks=5):
@@ -1100,7 +1255,8 @@ def _nice_axis(lo, hi, min_span, n_ticks=5):
     return a_lo, a_hi, ticks, step
 
 
-def render_wallet_chart_svg(bank_days, ll_delta_series, start_bank, season_start, season_end, width=760):
+def render_wallet_chart_svg(bank_days, ll_delta_series, start_bank, season_start, season_end, width=760,
+                            day_tips=None):
     """Self-contained inline SVG (no chart library / CDN, so the page stays static on GitHub Pages).
 
     Two stacked panels sharing one x axis that spans the FULL season (first to last fixture); lines and
@@ -1111,7 +1267,9 @@ def render_wallet_chart_svg(bank_days, ll_delta_series, start_bank, season_start
                       line is the LL-delta zero line: below it the model has beaten the market, above it the market has
                       beaten the model.
       Bottom panel -- each day's total settled $ result (green up / red down).
-    bank_days: [(date, bank_at_end_of_day, result_dollars)]; ll_delta_series: [(date, cumulative avg delta)]."""
+    bank_days: [(date, bank_at_end_of_day, result_dollars)]; ll_delta_series: [(date, cumulative avg delta)].
+    day_tips: optional {date: tooltip html} (see build_day_tips); SITE_JS shows it on hover / tap of a daily bar,
+    reading the data-points / data-radius attributes written onto the <svg>."""
     if not bank_days or season_start is None:
         return "<p class=\"meta\">No completed matches yet this season.</p>"
 
@@ -1132,8 +1290,7 @@ def render_wallet_chart_svg(bank_days, ll_delta_series, start_bank, season_start
         return lambda v: top + (1 - (v - lo) / (hi - lo)) * h
 
     GRID, AXIS = "#ececec", "#b5b5b5"
-    svg = [f'<svg viewBox="0 0 {width} {height}" xmlns="http://www.w3.org/2000/svg" '
-           f'style="width:100%; height:auto; background:white; border-radius:8px;" '
+    svg = [f'<svg class="chart" viewBox="0 0 {width} {height}" xmlns="http://www.w3.org/2000/svg" '
            f'font-family="-apple-system, sans-serif">']
 
     # ---- x ticks: weekly from the first fixture, shared by both panels; a full EPL season is ~40 weeks, so
@@ -1214,13 +1371,26 @@ def render_wallet_chart_svg(bank_days, ll_delta_series, start_bank, season_start
                    f'dominant-baseline="middle">{"$0" if abs(v) < 1e-9 else money(v, 0)}</text>')
     svg.append(f'<line x1="{left}" x2="{left + plot_w}" y1="{y_b(0):.1f}" y2="{y_b(0):.1f}" stroke="#888" />')
     bar_w = max(3.0, min(14.0, plot_w / dspan * 0.7))
+    hover_points = []
     for d, _, r in bank_days:
         if abs(r) < 0.5:
             continue
         y0, y1 = y_b(0), y_b(r)
         svg.append(f'<rect x="{x_of(d) - bar_w / 2:.1f}" y="{min(y0, y1):.1f}" width="{bar_w:.1f}" '
                    f'height="{max(abs(y1 - y0), 1):.1f}" fill="{"#1a7f37" if r >= 0 else "#c0392b"}" />')
+        if day_tips and d in day_tips:
+            hover_points.append({"x": round(x_of(d), 1), "html": day_tips[d]})
     svg.append(f'<text x="{left + 6}" y="{p2_top - 8}" font-size="11" fill="#444">Daily result ($)</text>')
+    if hover_points:
+        # Highlight band (moved by SITE_JS) and a transparent overlay over the whole bottom panel, so a bar a few
+        # pixels wide is easy to hit: the script picks the nearest bar within data-radius.
+        svg.append(f'<rect class="day-hl" x="0" y="{p2_top}" width="{bar_w + 6:.1f}" height="{p2_h}" fill="#333" '
+                   f'fill-opacity="0.08" visibility="hidden" pointer-events="none" />')
+        svg.append(f'<rect class="day-hit" x="{left}" y="{p2_top}" width="{plot_w}" height="{p2_h}" '
+                   f'fill="transparent" style="touch-action:pan-y; cursor:crosshair;" />')
+        radius = max(5.0, plot_w / dspan * 1.2)
+        data = html_lib.escape(json.dumps(hover_points), quote=True)
+        svg[0] = svg[0].replace("<svg ", f'<svg data-points="{data}" data-radius="{radius:.1f}" ', 1)
 
     # ---- legend ----
     svg.append(
@@ -1281,7 +1451,7 @@ def render_next_matchweek(upcoming):
         for is_home in (True, False):
             ev = g["home"] if is_home else g["away"]
             team = g["home_code"] if is_home else g["away_code"]
-            row_cls = "team-top" if is_home else "game-end"
+            row_cls = ("team-top" if is_home else "game-end") + (" bet" if ev["status"] == "bet" else "")
             merged = ""
             if is_home:
                 if et_date != prev_date:
@@ -1290,7 +1460,7 @@ def render_next_matchweek(upcoming):
                            f"<td class=\"merged\" rowspan=\"2\">{matchup}</td>")
                 prev_date = et_date  # later games on this date add no date cell
             head =(f"<tr class=\"{row_cls}\">{merged}"
-                    f"<td>{team.upper()} {'(H)' if is_home else '(A)'}</td>")
+                    f"<td class=\"nw\">{team.upper()} {'(H)' if is_home else '(A)'}</td>")
             lineup_td = lineup_check_cell(ev.get("lineup_check"))
             status = ev["status"]
             if status == "no_prediction":
@@ -1303,6 +1473,7 @@ def render_next_matchweek(upcoming):
                 market_str = f"{ipct:.1%}"
                 if ev.get("line_type"):
                     market_str += f" <span class=\"tag\">({ev['line_type']})</span>"
+                market_str += ml_sub(ev.get("ml"), "Actual moneyline")
                 delta = mpct - ipct
                 delta_color = "#1a7f37" if delta > 0 else ("#c0392b" if delta < 0 else "#666")
                 delta_cell = f"<td style=\"color:{delta_color}; font-weight:600;\">{delta:+.1%}</td>"
@@ -1311,14 +1482,12 @@ def render_next_matchweek(upcoming):
                 delta_cell = "<td>-</td>"
             stake_str = f"${ev['stake']:,.0f}" if status == "bet" else "-"
             badge_text = BET_BADGE[status]
-            if status == "bet" and ev.get("moneyline") is not None:
-                badge_text += f" {float(ev['moneyline']):+.0f}"  # the American moneyline the bet is struck at
             html += (
                 head
                 + f"<td><span style=\"color:{BET_BADGE_COLOR[status]}; font-weight:600;\">{badge_text}</span></td>"
                 + f"<td>{stake_str}</td>"
-                + f"<td>{mpct:.1%}</td>"
-                + f"<td>{market_str}</td>"
+                + f"<td>{mpct:.1%}{ml_sub(ml_from_prob(mpct), 'Model-implied moneyline')}</td>"
+                + f"<td class=\"nw\">{market_str}</td>"
                 + delta_cell
                 + lineup_td
                 + "</tr>"
@@ -1412,21 +1581,36 @@ def games_table_html(pairs):
     )
 
 
-ROW_GRID_COLS = "1.3fr 0.6fr 0.9fr 0.9fr 0.8fr 0.7fr 0.6fr 0.6fr 0.6fr 0.6fr 0.6fr 0.6fr 0.6fr 0.6fr"
+def grid_spec(wallet=False, banks=False):
+    """grid-template-columns (and a matching min-width) shared by every summary table on the page. Season-level
+    tables add Wallet Return, and Past seasons also adds Start / End Bank."""
+    cols = ["1.3fr", "0.6fr", "0.9fr", "0.9fr", "0.8fr", "0.7fr"]  # label, bets, record, wagered, profit, return
+    width = 920
+    if banks:
+        cols += ["0.7fr", "0.7fr"]
+        width += 130
+    if wallet:
+        cols += ["0.8fr"]
+        width += 80
+    cols += ["0.6fr"] * 8  # picks (2), LogLoss bets (3), LogLoss all (3)
+    return f"grid-template-columns:{' '.join(cols)};min-width:{width}px;"
 
 
-def group_header_row():
-    """The shared, non-collapsible two-tier header sitting above a matchweek/team block list -- printed once,
-    with each block's own summary row (see render_group_block) using the same grid so it lines up."""
+def group_header_row(first_label="", wallet=False, banks=False):
+    """The two-tier header above a block list or season table; rows (grid_row_html) use the same grid."""
+    style = grid_spec(wallet, banks)
+    n_blank = 6 + (2 if banks else 0) + (1 if wallet else 0)
     return (
-        f"<div class=\"row-grid group-head\" style=\"grid-template-columns:{ROW_GRID_COLS};\">"
-        "<div></div><div></div><div></div><div></div><div></div><div></div>"
+        f"<div class=\"row-grid group-head\" style=\"{style}\">"
+        + "<div></div>" * n_blank +
         "<div class=\"group-label\" style=\"grid-column: span 2;\">Picks Correct</div>"
         "<div class=\"group-label\" style=\"grid-column: span 3;\">LogLoss &mdash; Bets Placed</div>"
         "<div class=\"group-label\" style=\"grid-column: span 3;\">LogLoss &mdash; All Games</div>"
         "</div>"
-        f"<div class=\"row-grid col-head\" style=\"grid-template-columns:{ROW_GRID_COLS};\">"
-        "<div></div><div>Bets</div><div>Record</div><div>Wagered</div><div>Profit</div><div>Return</div>"
+        f"<div class=\"row-grid col-head\" style=\"{style}\">"
+        f"<div>{first_label}</div><div>Bets</div><div>Record</div><div>Wagered</div><div>Profit</div><div>Return</div>"
+        + ("<div>Start Bank</div><div>End Bank</div>" if banks else "")
+        + ("<div>Wallet Return</div>" if wallet else "") +
         "<div>Model</div><div>Market</div>"
         "<div>Model</div><div>Market</div><div>&Delta;</div>"
         "<div>Model</div><div>Market</div><div>&Delta;</div>"
@@ -1434,52 +1618,73 @@ def group_header_row():
     )
 
 
-def render_group_block(label, instances, pairs):
-    s = aggregate(instances)
+def ll_cells(ll, vll):
+    delta = (ll - vll) if (ll is not None and vll is not None) else None
+    return (
+        f"<div>{f'{ll:.3f}' if ll is not None else '-'}</div>"
+        f"<div>{f'{vll:.3f}' if vll is not None else '-'}</div>"
+        f"<div style=\"{logloss_delta_bg(delta)}\">{f'{delta:+.3f}' if delta is not None else '-'}</div>"
+    )
+
+
+def grid_row_html(label, s, picks=None, wallet=False, wallet_pct=None, banks=None, bold=False,
+                  pct_in_record=False, title=None):
+    """One summary row. s is an aggregate() result (or the same keys built from season_backtests); picks is
+    pick_accuracy()'s (model_correct, model_n, market_correct, market_n) or None."""
     record = f"{s['wins']}-{s['losses']}"
+    if pct_in_record and s["wins"] + s["losses"]:
+        record += f" ({s['wins'] / (s['wins'] + s['losses']):.0%})"
     profit_color = "#1a7f37" if s["profit"] >= 0 else "#c0392b"
     return_str = f"{s['return_pct']:+.1%}" if s["return_pct"] is not None else "-"
-
-    def ll_cells(ll, vll):
-        delta = (ll - vll) if (ll is not None and vll is not None) else None
-        ll_str = f"{ll:.3f}" if ll is not None else "-"
-        vll_str = f"{vll:.3f}" if vll is not None else "-"
-        delta_str = f"{delta:+.3f}" if delta is not None else "-"
-        return (
-            f"<div>{ll_str}</div>"
-            f"<div>{vll_str}</div>"
-            f"<div style=\"{logloss_delta_bg(delta)}\">{delta_str}</div>"
-        )
-
-    mc, me, kc, ke = pick_accuracy(pairs)
-    model_picks = f"{mc}/{me}" if me else "-"
-    market_picks = f"{kc}/{ke}" if ke else "-"
-
-    summary_row = (
-        f"<div class=\"row-grid\" style=\"grid-template-columns:{ROW_GRID_COLS};\">"
+    bank_cells = f"<div>${banks[0]:,.0f}</div><div>${banks[1]:,.0f}</div>" if banks else ""
+    wallet_cell = ""
+    if wallet:
+        if wallet_pct is not None:
+            wr_color = "#1a7f37" if wallet_pct >= 0 else "#c0392b"
+            wallet_cell = f"<div style=\"color:{wr_color}; font-weight:600;\">{wallet_pct:+.1%}</div>"
+        else:
+            wallet_cell = "<div>-</div>"
+    mc, me, kc, ke = picks or (0, 0, 0, 0)
+    style = grid_spec(wallet, banks is not None)
+    if bold:
+        style += "font-weight:700; border-top:2px solid #cdd7e6;"
+    tip = f" title=\"{title}\"" if title else ""
+    return (
+        f"<div class=\"row-grid\" style=\"{style}\"{tip}>"
         f"<div class=\"block-title\">{label}</div>"
         f"<div>{s['bets_placed']}</div><div>{record}</div>"
         f"<div>${s['wagered']:,.0f}</div>"
         f"<div style=\"color:{profit_color}; font-weight:600;\">{money(s['profit'])}</div>"
         f"<div>{return_str}</div>"
-        f"<div>{model_picks}</div><div>{market_picks}</div>"
+        f"{bank_cells}{wallet_cell}"
+        f"<div>{f'{mc}/{me}' if me else '-'}</div><div>{f'{kc}/{ke}' if ke else '-'}</div>"
         f"{ll_cells(s['bet_model_logloss'], s['bet_market_logloss'])}"
         f"{ll_cells(s['all_model_logloss'], s['all_market_logloss'])}"
         "</div>"
     )
 
+
+def season_grid_html(rows_html, banks=False):
+    """A season-level table (at a glance, past seasons) in the same grid as the matchweek / team blocks."""
+    return (f"<div class=\"scroll-wrap\">{group_header_row('Season', wallet=True, banks=banks)}"
+            f"<div class=\"block\">{rows_html}</div></div>")
+
+
+def render_group_block(label, instances, pairs, open_all=False):
+    summary_row = grid_row_html(label, aggregate(instances), picks=pick_accuracy(pairs))
     bet_pairs = [p for p in pairs if p["away"]["bets_fire"] or p["home"]["bets_fire"]]
+    op = " open" if open_all else ""
     return (
-        "<details class=\"block\"><summary>" + summary_row + "</summary>"
-        f"<details class=\"nested\"><summary>Bets placed ({len(bet_pairs)})</summary>"
+        f"<details class=\"block\"{op}><summary>" + summary_row + "</summary>"
+        f"<details class=\"nested\"{op}><summary>Bets placed ({len(bet_pairs)})</summary>"
         f"{games_table_html(bet_pairs)}</details>"
-        f"<details class=\"nested\"><summary>All games ({len(pairs)})</summary>"
+        f"<details class=\"nested\"{op}><summary>All games ({len(pairs)})</summary>"
         f"{games_table_html(pairs)}</details>"
         "</details>"
     )
 
 
-def render_nested_drilldown(groups_sorted, label_fn, all_pairs_by_game_id):
+def render_nested_drilldown(groups_sorted, label_fn, all_pairs_by_game_id, open_all=False):
     """groups_sorted: list of (key, instances) already in display order. all_pairs_by_game_id maps
     game_id -> pair (see pair_by_game), used to pull each group's games without re-pairing repeatedly."""
     if not groups_sorted:
@@ -1489,7 +1694,7 @@ def render_nested_drilldown(groups_sorted, label_fn, all_pairs_by_game_id):
         game_ids_in_group = {x["game_id"] for x in instances}
         pairs = sorted((all_pairs_by_game_id[gid] for gid in game_ids_in_group if gid in all_pairs_by_game_id),
                        key=_pair_key)
-        blocks += render_group_block(label_fn(key), instances, pairs)
+        blocks += render_group_block(label_fn(key), instances, pairs, open_all)
     return f"<div class=\"scroll-wrap\">{group_header_row()}{blocks}</div>"
 
 
@@ -1509,9 +1714,8 @@ def render_attention_callout(missing_xg_count, missing_ratings_count, headcount_
                      f"check <code>poll_espn_lineups.py</code> logs")
     if not items:
         return ""
-    border, bg = ("#dc3545", "#f8d7da") if headcount_issues_count > 0 else ("#b7791f", "#fff8e6")
-    return (f"<div style=\"border:1px solid {border}; background:{bg}; padding:8px 12px; margin:10px 0; "
-            f"border-radius:4px;\"><b>Needs attention:</b><br>" + "<br>".join(items) + "</div>")
+    cls = "attn red" if headcount_issues_count > 0 else "attn"
+    return f"<div class=\"{cls}\"><b>Needs attention:</b><br>" + "<br>".join(items) + "</div>"
 
 
 def season_display(season):
@@ -1519,83 +1723,155 @@ def season_display(season):
     return f"{s[:2]}-{s[2:]}"
 
 
-def render_html(bankroll, model_version, upcoming, next_mw, detail_season, detail_summary, detail_wallet_pct,
-                chart_svg, last_mw, last_instances, week_groups, team_groups, pairs_by_game_id,
-                season_summaries, callout_html, mw_in_progress=False):
-    disp = season_display(detail_season)
+def build_season_parts(season, instances, season_first, season_last, note=""):
+    """The three season-scoped views (Season summary, By matchweek, By team) for one season, as html strings.
+    Returns (parts, pairs_by_game_id). The default season's parts go straight into index.html; every other
+    season's are written to docs/seasons/<season>.json and loaded by the season dropdown."""
+    disp = season_display(season)
+    pairs = pair_by_game(instances)
+    pairs_by_game_id = {p["game_id"]: p for p in pairs}
+    week_groups = sorted(group_by(instances, lambda x: x["matchweek"] or 0).items(),
+                         key=lambda kv: kv[0], reverse=True)
+    team_groups = sorted(group_by(instances, lambda x: x["team"]).items(), key=lambda kv: kv[0])
+    start_bank = season_start_bankroll(season)
+    bank_days = build_bank_days(instances, start_bank)
+    wallet_pct = ((bank_days[-1][1] - start_bank) / start_bank) if bank_days else 0.0
+    glance = season_grid_html(grid_row_html(disp, aggregate(instances), picks=pick_accuracy(pairs), wallet=True,
+                                            wallet_pct=wallet_pct, pct_in_record=True))
+    chart_svg = render_wallet_chart_svg(bank_days, cumulative_avg_ll_delta_series(instances), start_bank,
+                                        season_first, season_last,
+                                        day_tips=build_day_tips(bank_days, instances))
+    none_yet = "<p class=\"meta\">No completed matches yet this season.</p>"
+    week_html = render_nested_drilldown(week_groups, lambda k: f"Matchweek {k}", pairs_by_game_id) or none_yet
+    team_html = render_nested_drilldown(team_groups, lambda k: k.upper(), pairs_by_game_id) or none_yet
+    note_html = f"<p class=\"meta\">{note}</p>" if note else ""
+    parts = {
+        "summary": (f"<h2>{disp} at a glance</h2>{note_html}{glance}"
+                    f"<h2>{disp} &mdash; wallet &amp; LogLoss over time</h2>{chart_svg}"),
+        "week": f"<h2>{disp} &mdash; by matchweek</h2>{note_html}{week_html}",
+        "team": f"<h2>{disp} &mdash; by team</h2>{note_html}{team_html}",
+    }
+    return parts, pairs_by_game_id
+
+
+def past_seasons_html(season_summaries, backtest_instances):
+    """Chained walk-forward results (season_backtests), one row per season plus Total. Picks Correct and
+    bets-placed LogLoss come from the game rows (backtest_games) and show as a dash where there are none."""
+    if not season_summaries:
+        return "<p class=\"meta\">No backtest results yet.</p>"
+    rows_html = ""
+    tot = {"bets_placed": 0, "wins": 0, "losses": 0, "wagered": 0.0, "profit": 0.0}
+    for s in season_summaries:
+        xs = backtest_instances.get(s["season"], [])
+        game_agg = aggregate(xs)
+        row = {**{k: s[k] for k in tot}, "return_pct": s["return_pct"],
+               "bet_model_logloss": game_agg["bet_model_logloss"],
+               "bet_market_logloss": game_agg["bet_market_logloss"],
+               "all_model_logloss": s["model_logloss"], "all_market_logloss": s["market_logloss"]}
+        rows_html += grid_row_html(season_display(s["season"]), row, picks=pick_accuracy(pair_by_game(xs)),
+                                   wallet=True, wallet_pct=s["profit"] / s["start_bank"],
+                                   banks=(s["start_bank"], s["end_bank"]), pct_in_record=True)
+        for k in tot:
+            tot[k] += s[k]
+    tot["return_pct"] = (tot["profit"] / tot["wagered"]) if tot["wagered"] else None
+
+    # Total: pooled over every game when every season has game rows; otherwise LogLoss is the unweighted mean of
+    # the season figures and the columns that need game rows stay blank.
+    complete = all(backtest_instances.get(s["season"]) for s in season_summaries)
+    pooled = [x for s in season_summaries for x in backtest_instances.get(s["season"], [])] if complete else []
+    pooled_agg = aggregate(pooled)
+    picks = None
+    if complete:
+        picks = tuple(sum(v) for v in zip(*(pick_accuracy(pair_by_game(backtest_instances[s["season"]]))
+                                            for s in season_summaries)))
+        tot.update({k: pooled_agg[k] for k in ("bet_model_logloss", "bet_market_logloss",
+                                               "all_model_logloss", "all_market_logloss")})
+        title = None
+    else:
+        def mean(key):
+            values = [s[key] for s in season_summaries if s[key] is not None]
+            return sum(values) / len(values) if values else None
+        tot.update({"bet_model_logloss": None, "bet_market_logloss": None,
+                    "all_model_logloss": mean("model_logloss"), "all_market_logloss": mean("market_logloss")})
+        title = "LogLoss is the unweighted mean across seasons"
+    first_bank, last_bank = season_summaries[0]["start_bank"], season_summaries[-1]["end_bank"]
+    rows_html += grid_row_html("Total", tot, picks=picks, wallet=True,
+                               wallet_pct=(last_bank - first_bank) / first_bank, banks=(first_bank, last_bank),
+                               bold=True, pct_in_record=True, title=title)
+    return (
+        "<p class=\"meta\">Walk-forward backtest. "
+        f"${CHAIN_START_BANKROLL:,.0f} invested at the start of the first season, each season's ending "
+        "bank carried into the next (compounding). Wagered and Profit are on that growing bank.</p>"
+        + season_grid_html(rows_html, banks=True)
+    )
+
+
+def render_html(upcoming, next_mw, mw_in_progress, last_mw, last_html, season_options, default_season,
+                default_parts, past_html, callout_html):
     next_title = "Current matchweek" if mw_in_progress else "Next matchweek"
     next_label = f" (Matchweek {next_mw})" if next_mw is not None else ""
     last_label = f" (Matchweek {last_mw})" if last_mw is not None else ""
 
-    none_yet = "<p class=\"meta\">No completed matches yet this season.</p>"
-    week_html = render_nested_drilldown(week_groups, lambda k: f"Matchweek {k}", pairs_by_game_id) or none_yet
-    team_html = render_nested_drilldown(team_groups, lambda k: k.upper(), pairs_by_game_id) or none_yet
-    if last_mw is not None and last_instances:
-        last_html = render_nested_drilldown([(last_mw, last_instances)], lambda k: f"Matchweek {k}",
-                                            pairs_by_game_id)
-    else:
-        last_html = "<p class=\"meta\">No completed matchweeks yet.</p>"
+    tab_defs = [("matchweek", "Matchweek", f"MW {next_mw}" if next_mw is not None else ""),
+                ("last", "Last matchweek", f"MW {last_mw}" if last_mw is not None else ""),
+                ("summary", "Season summary", ""), ("week", "By matchweek", ""), ("team", "By team", ""),
+                ("past", "Past seasons", "")]
+    tabs_html = ""
+    for tid, label, sub in tab_defs:
+        sub_html = f"<span class=\"sub\">{sub}</span>" if sub else ""
+        selected = "true" if tid == "matchweek" else "false"
+        tabs_html += (f"<button class=\"tab\" role=\"tab\" data-tab=\"{tid}\" aria-selected=\"{selected}\">"
+                      f"{label}{sub_html}</button>")
+    options_html = "".join(
+        f"<option value=\"{code}\"{' selected' if code == default_season else ''}>{season_display(code)}</option>"
+        for code in season_options)
+    picker_html = (
+        "<label class=\"season-pick\" id=\"season-pick\" hidden>Season "
+        f"<select id=\"season-select\" data-default=\"{default_season}\" autocomplete=\"off\">"
+        f"{options_html}</select></label>"
+        if len(season_options) > 1 else "")
 
-    detail_row_html = summary_row_html(disp, detail_summary, wallet_return_pct=detail_wallet_pct)
+    def panel(tab_id, body, active=False):
+        return (f"<section class=\"panel{' active' if active else ''}\" id=\"panel-{tab_id}\" role=\"tabpanel\">"
+                f"{body}</section>")
 
-    # Past seasons: chained season_backtests rows (see chain_backtest_seasons). Wallet Return per season =
-    # profit / start bank; the Total's Wallet Return is the cumulative return on the original start bank.
-    season_rows_html = ""
-    tot = {"bets_placed": 0, "wins": 0, "losses": 0, "wagered": 0.0, "profit": 0.0}
-    ll_sum = ll_n = vll_sum = vll_n = 0
-    for s in season_summaries:
-        season_rows_html += summary_row_html(season_display(s["season"]), s,
-                                             wallet_return_pct=s["profit"] / s["start_bank"],
-                                             banks=(s["start_bank"], s["end_bank"]))
-        for k in tot:
-            tot[k] += s[k]
-        if s["model_logloss"] is not None:
-            ll_sum += s["model_logloss"]; ll_n += 1
-        if s["market_logloss"] is not None:
-            vll_sum += s["market_logloss"]; vll_n += 1
-    if season_summaries:
-        # LogLoss/Mkt LogLoss totals are an unweighted mean across seasons (season_backtests doesn't store
-        # a per-season evaluated-instance count to weight by) -- reasonable here since every EPL season
-        # has ~760 evaluated instances, but flagged via the title tooltip.
-        tot["model_logloss"] = ll_sum / ll_n if ll_n else None
-        tot["market_logloss"] = vll_sum / vll_n if vll_n else None
-        tot["return_pct"] = (tot["profit"] / tot["wagered"]) if tot["wagered"] else None
-        first_bank, last_bank = season_summaries[0]["start_bank"], season_summaries[-1]["end_bank"]
-        total_wr = (last_bank - first_bank) / first_bank
-        season_rows_html += summary_row_html("Total", tot, wallet_return_pct=total_wr, bold=True,
-                                             ll_title="Unweighted mean across seasons",
-                                             banks=(first_bank, last_bank))
+    def season_body(part):
+        return f"<div class=\"season-content\" data-part=\"{part}\">{default_parts[part]}</div>"
 
-    html = (
+    return (
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
         "<title>EPL Model Dashboard</title>"
+        "<script>document.documentElement.className+=' js'</script>"
         f"<style>{STYLE}</style></head><body>"
-        "<h1>EPL Model Dashboard</h1>"
-        f"<div class=\"meta\">Bankroll: ${bankroll:,.0f} &middot; "
-        f"Model version fit {model_version[1].strftime('%Y-%m-%d')} &middot; "
-        f"Updated {updated_stamp_et()}</div>"
+        "<header class=\"top\"><h1>EPL Model Dashboard</h1>"
+        f"<span class=\"stamp\">Updated {updated_stamp_et()}</span></header>"
         f"{callout_html}"
-        f"<h2>{next_title}{next_label}</h2>"
-        f"{render_next_matchweek(upcoming)}"
-        f"<h2>{disp} at a glance</h2>"
-        f"{summary_table_html('Season', detail_row_html)}"
-        f"<h2>{disp} &mdash; wallet &amp; LogLoss over time</h2>"
-        f"{chart_svg}"
-        f"<h2>Last matchweek{last_label}</h2>"
-        f"{last_html}"
-        f"<h2>{disp} &mdash; by matchweek</h2>"
-        f"{week_html}"
-        f"<h2>{disp} &mdash; by team</h2>"
-        f"{team_html}"
-        "<h2>Past seasons</h2>"
-        "<div class=\"meta\">Walk-forward backtest. "
-        f"${CHAIN_START_BANKROLL:,.0f} invested at the start of the first season, each season's ending "
-        "bank carried into the next (compounding). Wagered and Profit are on that growing bank.</div>"
-        f"{summary_table_html('Season', season_rows_html, bank_cols=True)}"
+        f"<nav class=\"tabbar\"><div class=\"tabs\" role=\"tablist\">{tabs_html}</div>{picker_html}</nav>"
+        + panel("matchweek", f"<h2>{next_title}{next_label}</h2>{render_next_matchweek(upcoming)}", active=True)
+        + panel("last", f"<h2>Last matchweek{last_label}</h2>{last_html}")
+        + panel("summary", season_body("summary"))
+        + panel("week", season_body("week"))
+        + panel("team", season_body("team"))
+        + panel("past", f"<h2>Past seasons</h2>{past_html}")
+        + "<div id=\"day-tip\" class=\"day-tip\"></div>"
+        f"<script>{SITE_JS}</script>"
         "</body></html>"
     )
-    return html
+
+
+def write_if_changed(path, content):
+    """Write only when the content differs, so unchanged past-season files never show up as a git change."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            if f.read() == content:
+                return False
+    except FileNotFoundError:
+        pass
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(content)
+    return True
 
 
 if __name__ == "__main__":
@@ -1640,6 +1916,7 @@ if __name__ == "__main__":
                 evaluation = evaluate_side(model_prob, ml, line_type, bankroll, edge_threshold, games_played)
                 evaluation.update({
                     "match_date": match_date, "team_code": team_code, "is_home": is_home,
+                    "ml": ml,  # display only: the moneyline shown under Market %
                     "lineup_check": lineup_check_message(starter_counts, lineup_missing_ratings, match_id, team_id),
                 })
                 game["home" if is_home else "away"] = evaluation
@@ -1651,30 +1928,38 @@ if __name__ == "__main__":
                     record_bet(conn, match_id, team_id, evaluation)
             upcoming.append(game)
 
-    # ---- detail season: at-a-glance row, chart, last matchweek, matchweek + team drilldowns ----
+    # ---- season views: the current season from real bets, past seasons from the walk-forward game rows ----
     detail_season = get_detail_season(engine)
     print(f"Detail season: {detail_season}")
     detail_instances = get_completed_match_results(engine, coefs, spline_config, detail_season)
     print(f"Found {len(detail_instances)} completed match/team instances for {detail_season}.")
 
-    pairs_by_game_id = {p["game_id"]: p for p in pair_by_game(detail_instances)}
-    week_groups = sorted(group_by(detail_instances, lambda x: x["matchweek"] or 0).items(),
-                         key=lambda kv: kv[0], reverse=True)
-    team_groups = sorted(group_by(detail_instances, lambda x: x["team"]).items(), key=lambda kv: kv[0])
-    detail_summary = aggregate(detail_instances)
+    season_summaries = get_season_summaries(engine)
+    print(f"Found {len(season_summaries)} backtested seasons.")
+    backtest_instances = get_backtest_instances(engine, season_summaries)
+    print(f"Game-level backtest rows for seasons: {sorted(backtest_instances) or 'none yet'}")
+
+    default_parts, pairs_by_game_id = build_season_parts(detail_season, detail_instances,
+                                                         *get_season_bounds(engine, detail_season))
+    season_options = sorted(set(backtest_instances) | {detail_season}, reverse=True)
+    past_note = (f"Walk-forward backtest, from a fresh ${STARTING_BANKROLL:,.0f}. Record and returns match the "
+                 "Past seasons tab; Wagered and Profit differ because that tab compounds.")
+    for season in season_options:
+        if season == detail_season:
+            continue
+        parts, _ = build_season_parts(season, backtest_instances[season], *get_season_bounds(engine, season),
+                                      note=past_note)
+        changed = write_if_changed(f"{SEASONS_DIR}/{season}.json",
+                                   json.dumps(parts, sort_keys=True, separators=(",", ":")))
+        print(f"Season {season}: {'written' if changed else 'unchanged'}")
 
     _, last_mw, _ = get_matchweek_context(engine, detail_season)
     last_instances = [x for x in detail_instances if x["matchweek"] == last_mw] if last_mw is not None else []
-
-    start_bank = season_start_bankroll(detail_season)
-    bank_days = build_bank_days(detail_instances, start_bank)
-    detail_wallet_pct = ((bank_days[-1][1] - start_bank) / start_bank) if bank_days else 0.0
-    season_first, season_last = get_season_bounds(engine, detail_season)
-    chart_svg = render_wallet_chart_svg(bank_days, cumulative_avg_ll_delta_series(detail_instances),
-                                        start_bank, season_first, season_last)
-
-    season_summaries = get_season_summaries(engine)
-    print(f"Found {len(season_summaries)} backtested seasons.")
+    if last_instances:
+        last_html = render_nested_drilldown([(last_mw, last_instances)], lambda k: f"Matchweek {k}",
+                                            pairs_by_game_id, open_all=True)
+    else:
+        last_html = "<p class=\"meta\">No completed matchweeks yet.</p>"
 
     missing_xg_count = get_missing_xg_count(engine)
     print(f"Missing xG: {missing_xg_count} completed matches.")
@@ -1687,9 +1972,8 @@ if __name__ == "__main__":
 
     callout_html = render_attention_callout(missing_xg_count, missing_ratings_count, headcount_issues_count)
 
-    os.makedirs(os.path.dirname(OUTPUT_PATH), exist_ok=True)
-    with open(OUTPUT_PATH, "w") as f:
-        f.write(render_html(bankroll, version, upcoming, next_mw, detail_season, detail_summary,
-                            detail_wallet_pct, chart_svg, last_mw, last_instances, week_groups, team_groups,
-                            pairs_by_game_id, season_summaries, callout_html, mw_in_progress))
+    write_if_changed(OUTPUT_PATH, render_html(upcoming, next_mw, mw_in_progress, last_mw, last_html,
+                                              season_options, detail_season, default_parts,
+                                              past_seasons_html(season_summaries, backtest_instances),
+                                              callout_html))
     print(f"Dashboard written to {OUTPUT_PATH}")
