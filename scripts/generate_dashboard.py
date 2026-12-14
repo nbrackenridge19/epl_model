@@ -49,10 +49,10 @@ Betting logic is unchanged. The page is a title, a render time, the "Needs atten
 
 - Matchweek: the current matchweek while that round is in progress (some games done, some not), otherwise the
   next one. Two rows per game, home first, with merged Date / Kickoff (ET) / Matchup cells. Rows with a bet
-  are tinted. The model's implied moneyline sits under Model %, the actual moneyline under Market %. Only games
-  not yet played are listed: once kickoff + PLAYED_AFTER (3h) has passed a game moves to the results tabs,
-  shown as "awaiting result" until it is marked completed. The betting loop also never rewrites a bet row
-  after kickoff.
+  are tinted. The model's implied moneyline sits under Model %, the actual moneyline under Market %. The whole
+  round stays listed until it is finished: a game that has kicked off shows its score (or "in progress" /
+  "awaiting result") under the matchup, and its figures are the ones recorded in `bets` before kickoff, not
+  recalculated (see get_matchweek_tab_games). The betting loop never rewrites a bet row after kickoff.
 - Last matchweek: one block, same as a row in "By matchweek", opened fully.
 - Season summary: the at-a-glance row and the wallet & LogLoss chart (inline SVG: wallet $ and cumulative
   average LL delta, daily $ result bars below, x axis spanning the whole fixture list). Hovering or tapping a
@@ -438,6 +438,72 @@ def get_candidate_matches(engine, next_mw):
             {"season": SEASON, "next_mw": next_mw},
         ).fetchall()
     return rows
+
+
+def get_matchweek_tab_games(engine, evaluated, matchweek, coefs, spline_config, starter_counts, missing_ratings):
+    """What the Matchweek tab lists. Display only, writes nothing.
+
+    `evaluated` is the betting loop's games that are not played yet. Every game of the matchweek (plus anything
+    dated today) that has kicked off or is completed replaces or joins them, showing what was recorded in `bets`
+    before kickoff: model probability, moneyline, stake and result. A side with no bets row (nothing was recorded
+    for it) falls back to the current model and bet odds and shows as no bet."""
+    with engine.connect() as conn:
+        matches = conn.execute(
+            text("""
+                select m.id, m.match_date, m.kickoff_time, m.matchweek, ht.code, at.code, ht.id, at.id,
+                       m.home_goals, m.away_goals, m.status
+                from matches m
+                join teams ht on ht.id = m.home_team_id
+                join teams at on at.id = m.away_team_id
+                where m.season = :season and (m.matchweek = :mw or m.match_date = current_date)
+            """),
+            {"season": SEASON, "mw": matchweek},
+        ).fetchall()
+        bet_rows = conn.execute(
+            text("""
+                select b.match_id, b.team_id, b.predicted_prob, b.odds_used, b.stake, b.outcome
+                from bets b join matches m on m.id = b.match_id
+                where m.season = :season
+            """),
+            {"season": SEASON},
+        ).fetchall()
+    recorded = {(r[0], r[1]): r[2:] for r in bet_rows}
+
+    started = []
+    for (match_id, match_date, kickoff, mw, home_code, away_code, home_id, away_id,
+         home_goals, away_goals, status) in matches:
+        completed = status == "completed"
+        if not (completed or match_has_kicked_off(match_date, kickoff) or match_is_played(match_date, kickoff)):
+            continue
+        if completed and home_goals is not None and away_goals is not None:
+            score = f"Final {away_goals}-{home_goals}"  # away first, matching "Away @ Home"
+        elif completed or match_is_played(match_date, kickoff):
+            score = "awaiting result"
+        else:
+            score = "in progress"
+        game = {"match_id": match_id, "match_date": match_date, "kickoff": kickoff, "matchweek": mw,
+                "home_code": home_code, "away_code": away_code, "score": score}
+        for team_id, team_code, is_home in ((home_id, home_code, True), (away_id, away_code, False)):
+            if (match_id, team_id) in recorded:
+                model_prob, ml, stake, outcome = recorded[(match_id, team_id)]
+            else:
+                odds = get_bet_odds(engine, match_id)
+                ml = (odds[0] if is_home else odds[1]) if odds else None
+                features = get_match_features(engine, match_id, team_id)
+                model_prob = compute_probability(coefs, team_code, features, spline_config) if features else None
+                stake, outcome = 0, None
+            game["home" if is_home else "away"] = {
+                "status": "started", "model_prob": model_prob, "implied_prob": moneyline_to_implied_prob(ml),
+                "ml": ml, "stake": float(stake or 0), "outcome": outcome, "team_code": team_code, "is_home": is_home,
+                "lineup_check": lineup_check_message(starter_counts, missing_ratings, match_id, team_id),
+            }
+        started.append(game)
+
+    started_ids = {g["match_id"] for g in started}
+    games = [g for g in evaluated if g["match_id"] not in started_ids] + started
+    # Ordered by Eastern date so that every merged Date cell covers consecutive rows.
+    return sorted(games, key=lambda g: (eastern_kickoff(g["match_date"], g["kickoff"])[0],
+                                        g["kickoff"] or dtime.min, str(g["match_id"])))
 
 
 def kickoff_utc(match_date, kickoff):
@@ -1062,6 +1128,7 @@ table.upcoming tr.game-end td{border-bottom:3px solid var(--line-soft)}
 table.upcoming tr.team-top td.merged,table.upcoming tr.game-end td.merged
 {border-bottom:3px solid var(--line-soft);font-weight:600}
 table.upcoming td.merged,table.upcoming td.nw{white-space:nowrap}
+table.upcoming tr.done td:not(.merged){background:var(--tint)}
 table.upcoming tr.bet td:not(.merged){background:var(--bet)}
 .row-grid{display:grid;gap:4px 10px;align-items:center;padding:10px 14px;font-size:13px}
 .row-grid>div{white-space:nowrap}
@@ -1428,6 +1495,27 @@ def lineup_check_cell(msg):
     return f"<td style=\"color:#c0392b; font-weight:600;\">{msg}</td>"
 
 
+def started_cells(ev):
+    """Bet? through Delta for a game that has kicked off: what was recorded before kickoff, plus the result."""
+    mpct = float(ev["model_prob"]) if ev["model_prob"] is not None else None
+    ipct = float(ev["implied_prob"]) if ev["implied_prob"] is not None else None
+    if ev["stake"] > 0:
+        result, color = {"win": ("won", "#1a7f37"), "loss": ("lost", "#c0392b")}.get(ev["outcome"],
+                                                                                    ("pending", "#b8860b"))
+        badge = f"<span style=\"color:{color}; font-weight:600;\">BET &mdash; {result}</span>"
+        stake = f"${ev['stake']:,.0f}"
+    else:
+        badge, stake = "<span class=\"tag\">no bet</span>", "-"
+    model = f"{mpct:.1%}{ml_sub(ml_from_prob(mpct), 'Model-implied moneyline')}" if mpct is not None else "-"
+    market = f"{ipct:.1%}{ml_sub(ev['ml'], 'Actual moneyline')}" if ipct is not None else "-"
+    if mpct is None or ipct is None:
+        delta = "<td>-</td>"
+    else:
+        color = "#1a7f37" if mpct > ipct else ("#c0392b" if mpct < ipct else "#666")
+        delta = f"<td style=\"color:{color}; font-weight:600;\">{mpct - ipct:+.1%}</td>"
+    return f"<td>{badge}</td><td>{stake}</td><td>{model}</td><td class=\"nw\">{market}</td>{delta}"
+
+
 def render_next_matchweek(upcoming):
     """upcoming: [{match_date, kickoff, home_code, away_code, home: evaluation, away: evaluation}], in kickoff
     order. Two rows per game, home row first. A dashed rule separates the two teams in a game (first row =
@@ -1451,13 +1539,16 @@ def render_next_matchweek(upcoming):
         for is_home in (True, False):
             ev = g["home"] if is_home else g["away"]
             team = g["home_code"] if is_home else g["away_code"]
-            row_cls = ("team-top" if is_home else "game-end") + (" bet" if ev["status"] == "bet" else "")
+            has_bet = ev["status"] == "bet" or (ev["status"] == "started" and ev["stake"] > 0)
+            row_cls = (("team-top" if is_home else "game-end") + (" done" if ev["status"] == "started" else "")
+                       + (" bet" if has_bet else ""))
             merged = ""
             if is_home:
                 if et_date != prev_date:
                     merged += (f"<td class=\"merged\" rowspan=\"{2 * games_on_date[et_date]}\">{et_date}</td>")
                 merged += (f"<td class=\"merged\" rowspan=\"2\">{et_time}</td>"
-                           f"<td class=\"merged\" rowspan=\"2\">{matchup}</td>")
+                           f"<td class=\"merged\" rowspan=\"2\">{matchup}"
+                           + (f"<br><span class=\"tag\">{g['score']}</span>" if g.get("score") else "") + "</td>")
                 prev_date = et_date  # later games on this date add no date cell
             head =(f"<tr class=\"{row_cls}\">{merged}"
                     f"<td class=\"nw\">{team.upper()} {'(H)' if is_home else '(A)'}</td>")
@@ -1466,6 +1557,9 @@ def render_next_matchweek(upcoming):
             if status == "no_prediction":
                 html += (head + "<td colspan=\"5\" class=\"tag\">no lineup yet -- no signal</td>"
                          + lineup_td + "</tr>")
+                continue
+            if status == "started":
+                html += head + started_cells(ev) + lineup_td + "</tr>"
                 continue
             mpct = float(ev["model_prob"])
             ipct = float(ev["implied_prob"]) if ev.get("implied_prob") is not None else None
@@ -1927,6 +2021,12 @@ if __name__ == "__main__":
                 if evaluation["status"] in ("bet", "pass", "outside_prob_band") and not kicked_off:
                     record_bet(conn, match_id, team_id, evaluation)
             upcoming.append(game)
+
+    # Display only: the Matchweek tab keeps games of the round that have already been played.
+    upcoming = get_matchweek_tab_games(engine, upcoming, next_mw, coefs, spline_config, starter_counts,
+                                       lineup_missing_ratings)
+    # A round with a game already under way is "Current", even before any result is in.
+    mw_in_progress = mw_in_progress or any(g.get("score") and g["matchweek"] == next_mw for g in upcoming)
 
     # ---- season views: the current season from real bets, past seasons from the walk-forward game rows ----
     detail_season = get_detail_season(engine)
