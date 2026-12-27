@@ -239,7 +239,9 @@ def get_missing_ratings_count(engine):
     """Same two kinds of player as add_player_ratings.py's get_missing_ratings, just a count for the warning
     banner -- same reasoning as the xG one, this has to stay an interactive local script, not something a
     scheduled job can run on its own. (1) no player_ratings row at all for (player, team, season); (2) a row
-    exists, but the rating the model uses for an upcoming match (starter OR bench) is NULL."""
+    exists, but the rating the model uses is NULL (starter OR bench), for an upcoming match or for any match on/after
+    the season's EA FC release. Earlier finished matches are left out: they need rating_p, which the script
+    doesn't fill in."""
     with engine.connect() as conn:
         row = conn.execute(
             text(f"""
@@ -260,7 +262,8 @@ def get_missing_ratings_count(engine):
                     from predicted_lineups pl
                     join matches m on m.id = pl.match_id
                     {_EFFECTIVE_RATING_JOIN}
-                    where m.season = :season and m.status = 'scheduled' and pl.predicted_status in (1, 2)
+                    where m.season = :season and pl.predicted_status in (1, 2)
+                      and (m.status = 'scheduled' or m.match_date >= rrd.release_date)
                       and {_EFFECTIVE_RATING_IS_NULL}
                 ) x
             """),

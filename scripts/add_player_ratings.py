@@ -10,8 +10,8 @@ both genuinely new players (transfers, signings, academy graduates --
 no rating history ever existed) and known players who transferred clubs
 (prior history exists, just not for their new team this season).
 
-Also finds players in a posted lineup (starter or bench) for an upcoming
-match whose row EXISTS but whose usable rating is still NULL -- rating_a
+Also finds players in a posted lineup (starter or bench), for an upcoming
+match or any match on/after the EA FC release, whose row EXISTS but whose usable rating is still NULL -- rating_a
 after the season's EA FC release date, rating_p before it. Those rows are
 updated in place when you save. Without this second check such players
 (e.g. one the EA FC import never matched) were invisible here and on the
@@ -23,7 +23,8 @@ existing separate process from rating_l -- typing a number in for it
 here would bypass that formula entirely, which is exactly the bug this
 version fixes (the old version prompted for rating_p directly).
 
-For anyone with a known PRIOR rating (any team, any season), suggests
+If a row for this season and team is already on file, its own values are the suggestions. Otherwise,
+for anyone with a known PRIOR rating (any team, any season), suggests
 their most recent rating_a, age, and position as starting points --
 press Enter to carry any of them forward as-is, or type a new value to
 override. Genuinely new players get no suggestion, since there's
@@ -56,7 +57,7 @@ def get_missing_ratings(engine):
     """Two kinds of player, both silently dropped from the lineup averages: (1) no player_ratings row at all for
     (player, team, season); (2) a row exists but the rating the model actually uses for an upcoming match
     (rating_a on/after the season's EA FC release date, rating_p before it -- same switch and same row pick as
-    v_team_lineup_ratings_predicted) is NULL, for a starter or a bench player. Kind (2) used to be invisible
+    v_team_lineup_ratings_predicted) is NULL, for a starter or a bench player, in an upcoming match or any match on/after the release. Kind (2) used to be invisible
     here because the old check only asked whether a row existed."""
     with engine.connect() as conn:
         rows = conn.execute(
@@ -91,7 +92,8 @@ def get_missing_ratings(engine):
                         order by (x.team_id = pl.team_id) desc, x.effective_date desc
                         limit 1
                     ) pr on true
-                    where m.season = :season and m.status = 'scheduled' and pl.predicted_status in (1, 2)
+                    where m.season = :season and pl.predicted_status in (1, 2)
+                      and (m.status = 'scheduled' or m.match_date >= rrd.release_date)
                       and (case when rrd.release_date is not null and m.match_date >= rrd.release_date
                                 then pr.rating_a else pr.rating_p end) is null
                 ) u
@@ -211,7 +213,7 @@ def insert_rating(conn, player_id, team_id, rating_l, rating_a, age, position):
 
 if __name__ == "__main__":
     missing = get_missing_ratings(engine)
-    print(f"Found {len(missing)} player(s) who've appeared this season with no {SEASON} rating on file.\n")
+    print(f"Found {len(missing)} player(s) with a missing {SEASON} rating.\n")
 
     if not missing:
         print("Nothing to do.")
@@ -221,19 +223,19 @@ if __name__ == "__main__":
         for player_id, name, team_id, team_code in missing:
             prior = get_most_recent_rating(engine, player_id)
             existing = get_existing_row(engine, player_id, team_id)
-            if prior:
+            if existing and existing[0] is not None:
+                # Row already on file: its own values are the suggestions, so pressing Enter never replaces
+                # them with an older season's numbers.
+                print(f"{name} ({team_code.upper()}) -- row on file (rating_l {existing[0]}) but a rating is missing, "
+                      f"so the model is skipping this player in the lineup averages")
+                suggested_l = float(existing[0])
+                prior_age = existing[2] if existing[2] is not None else (prior[3] if prior else None)
+                prior_position = existing[3] if existing[3] is not None else (prior[4] if prior else None)
+            elif prior:
                 prior_rating_a, prior_season, prior_team_id, prior_age, prior_position = prior
                 note = " (new club)" if prior_team_id != team_id else ""
                 print(f"{name} ({team_code.upper()}) -- last rated {prior_rating_a:.1f} in season {prior_season}{note}")
                 suggested_l = prior_rating_a  # rating_l = last known rating_a, per project convention
-            elif existing and existing[0] is not None:
-                # Row already on file with a rating_l but no usable rating_a: a known player, not a new one, so
-                # skip the "is this a known player under a different name?" search and just fill rating_a.
-                print(f"{name} ({team_code.upper()}) -- row on file (rating_l {existing[0]}) but rating_a is missing, "
-                      f"so the model is currently skipping this player in the lineup averages")
-                suggested_l = existing[0]
-                prior_age = existing[2]
-                prior_position = existing[3]
             else:
                 print(f"{name} ({team_code.upper()}) -- no prior rating found, likely genuinely new to the model")
                 search = input("    Is this actually a known player under a different name? "
