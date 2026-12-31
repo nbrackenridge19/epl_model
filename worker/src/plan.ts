@@ -1,11 +1,12 @@
 // Pure scheduling logic for the EPL trigger Worker (no Cloudflare APIs in here, so it can be unit tested).
 //
-// One match -> seven timed jobs, all measured from kickoff:
+// One match -> eight timed jobs, all measured from kickoff:
 //
 //   lineup_primary       T-50  starts the lineup job, which polls ESPN every 5 min until both lineups are posted
 //   odds_lineup_release  T-50  captures DraftKings odds, stored as line_type 'lineup_release' (the line bets use)
 //   lineup_safety        T-25  second lineup run; GitHub queues it behind the primary and it exits at once if the
 //                              primary already captured both lineups (only does real work if the primary crashed)
+//   alert_late           T-15  runs the dashboard and its alert step: a bet not yet alerted is sent with its flags
 //   odds_closing         T-5   captures DraftKings odds, stored as line_type 'closing' (kept for the data model)
 //   results_primary      T+112 starts the ESPN results ingest (espn_results.py). It writes every match ESPN reports
 //   results_followup     T+135 as final that the database does not have yet, so each run is idempotent and a later
@@ -58,6 +59,14 @@ export function planJobs(matchId: string, kickoffMs: number): Job[] {
       payload: { match_id: matchId, attempt: "safety" },
       at_ms: kickoffMs - 25 * MIN,
       expires_ms: kickoffMs + 10 * MIN,
+    },
+    {
+      ...base,
+      key: "alert_late",
+      event_type: "epl-alert",
+      payload: { match_id: matchId },
+      at_ms: kickoffMs - 15 * MIN,
+      expires_ms: kickoffMs - 2 * MIN,
     },
     {
       ...base,

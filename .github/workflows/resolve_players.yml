@@ -1,0 +1,92 @@
+name: Add new player ratings
+
+# Runs scripts/auto_add_players.py: adds this season's rating for players who showed up in a lineup or match
+# without one. Started by the lineup capture workflow, once a day as a backstop, or by hand.
+#
+# GO-LIVE SWITCH: automatic runs write only when the repository variable PLAYER_ADDS_LIVE is "true". Until then
+# they print what they would do and make no paid searches. Manual runs use their own tick boxes.
+#
+# To try the search on players you have already rated, run by hand with their names in "test_players": it prints
+# what it finds next to your numbers and writes nothing.
+on:
+  schedule:
+    - cron: "15 9 * * *"
+  workflow_dispatch:
+    inputs:
+      auto:
+        description: "Leave unticked (used by the lineup workflow)"
+        type: boolean
+        default: false
+      dry_run:
+        description: "Tick = print what would be added, change nothing"
+        type: boolean
+        default: true
+      search:
+        description: "In a dry run, also make the paid searches"
+        type: boolean
+        default: false
+      test_players:
+        description: "Comma-separated names already rated, to test the search against (writes nothing)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  actions: write   # lets the last step start the dashboard
+
+concurrency:
+  group: player-adds
+  cancel-in-progress: false
+
+jobs:
+  add:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install requests "sqlalchemy<2.1" psycopg2-binary
+
+      - name: Decide dry run or live
+        id: mode
+        run: |
+          SEARCH=""
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.auto }}" != "true" ]; then
+            DRY="${{ inputs.dry_run }}"
+            if [ "${{ inputs.search }}" = "true" ] || [ -n "$TEST_PLAYERS" ]; then SEARCH="true"; fi
+          elif [ "${{ vars.PLAYER_ADDS_LIVE }}" = "true" ]; then
+            DRY="false"
+          else
+            DRY="true"
+          fi
+          echo "dry_run=$DRY" >> "$GITHUB_OUTPUT"
+          echo "search=$SEARCH" >> "$GITHUB_OUTPUT"
+          echo "dry_run=$DRY search=$SEARCH (event: ${{ github.event_name }})"
+        env:
+          TEST_PLAYERS: ${{ inputs.test_players }}
+
+      - name: Add new players
+        id: add
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RESEARCH_MODEL: ${{ vars.RESEARCH_MODEL }}
+          MONTHLY_SEARCH_CAP: ${{ vars.MONTHLY_SEARCH_CAP }}
+          DRY_RUN: ${{ steps.mode.outputs.dry_run }}
+          SEARCH: ${{ steps.mode.outputs.search }}
+          TEST_PLAYERS: ${{ inputs.test_players }}
+        run: python scripts/auto_add_players.py
+
+      - name: Refresh dashboard
+        if: steps.add.outputs.added != '' && steps.add.outputs.added != '0'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run generate_dashboard.yml --repo "${{ github.repository }}"

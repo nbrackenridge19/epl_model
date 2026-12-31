@@ -30,10 +30,10 @@ press Enter to carry any of them forward as-is, or type a new value to
 override. Genuinely new players get no suggestion, since there's
 nothing to carry forward.
 
-Run periodically -- there's no automated trigger for this (same as
-enter_xg.py, this is inherently a judgment call only you can make), but
-generate_dashboard.py surfaces a warning when there's something waiting
-here.
+auto_add_players.py (GitHub Actions) handles most new players on its own.
+What it leaves for you (transfer windows, namesakes, possible duplicates)
+shows up here with age, position and date of birth already filled in.
+generate_dashboard.py surfaces a warning when something is waiting.
 
 SETUP:
     pip install sqlalchemy psycopg2-binary --break-system-packages
@@ -135,6 +135,21 @@ def get_most_recent_rating(engine, player_id):
             {"player_id": player_id},
         ).fetchone()
     return row
+
+
+def get_auto_record(engine, player_id, team_id):
+    """What auto_add_players.py last worked out for this player (date of birth, age, position, rating_l and why it
+    left him to you), or None."""
+    with engine.connect() as conn:
+        return conn.execute(
+            text("""
+                select rating_l, age, position, birth_date, notes
+                from player_auto_resolutions
+                where player_id = :player_id and team_id = :team_id and season = :season
+                order by created_at desc limit 1
+            """),
+            {"player_id": player_id, "team_id": team_id, "season": SEASON},
+        ).fetchone()
 
 
 def search_players(conn, query):
@@ -274,6 +289,15 @@ if __name__ == "__main__":
                     suggested_l = DEFAULT_RATING_NO_CARD
                     prior_age = None
                     prior_position = None
+
+            auto = get_auto_record(engine, player_id, team_id)
+            if auto:
+                born = f"born {auto.birth_date}, " if auto.birth_date else ""
+                print(f"    {born}{auto.notes or ''}")
+                if auto.rating_l is not None:
+                    suggested_l = float(auto.rating_l)
+                prior_age = auto.age if auto.age is not None else prior_age
+                prior_position = auto.position or prior_position
 
             rating_l = prompt_value("rating_l", suggested_l, cast=float)
             if rating_l is None:

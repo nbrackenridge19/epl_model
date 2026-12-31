@@ -64,3 +64,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run generate_dashboard.yml --repo "${{ github.repository }}"
+
+      # New players in the lineup just captured: add their ratings (scripts/auto_add_players.py). It refreshes
+      # the dashboard again if it adds anyone.
+      - name: Add new players
+        if: success() && github.event.inputs.dry_run != 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run resolve_players.yml --repo "${{ github.repository }}" -f auto=true

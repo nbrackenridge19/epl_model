@@ -1,5 +1,9 @@
 name: Generate dashboard
 
+# Also sends the Telegram bet alerts (scripts/bet_alert.py, last step). The Cloudflare Worker sends "epl-alert" at
+# 15 minutes before each kickoff so the late check runs on time. Alerts are only sent when the repository
+# variable ALERTS_LIVE is "true"; until then the step prints what it would send.
+#
 # Runs on the same frequent schedule as the lineup poller/odds scraper --
 # cheap to run (pure database reads, no ScraperAPI credits involved), so
 # no need for the same gameday pre-check those use to conserve credits.
@@ -8,7 +12,14 @@ name: Generate dashboard
 on:
   schedule:
     - cron: "*/10 11-21 * * *"
-  workflow_dispatch: {}
+  repository_dispatch:
+    types: [epl-alert]
+  workflow_dispatch:
+    inputs:
+      test_alert:
+        description: "Tick to send one Telegram test message"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -30,7 +41,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install "sqlalchemy<2.1" psycopg2-binary patsy scipy
+        run: pip install requests "sqlalchemy<2.1" psycopg2-binary patsy scipy
 
       # Settle any finished games first (fills in outcome/profit on bets whose match is now 'completed').
       # settle_bets.py is idempotent -- it only touches bets whose outcome is still null -- so running it here every
@@ -44,6 +55,7 @@ jobs:
         run: python scripts/settle_bets.py
 
       - name: Generate dashboard
+        id: generate
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: python scripts/generate_dashboard.py
@@ -62,3 +74,14 @@ jobs:
             sleep 5
           done
           exit 1
+
+      # After the push, so a Telegram problem turns the run red without holding up the page.
+      - name: Bet alerts
+        if: ${{ !cancelled() && steps.generate.outcome == 'success' }}
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DRY_RUN: ${{ vars.ALERTS_LIVE == 'true' && 'false' || 'true' }}
+          TEST_MESSAGE: ${{ inputs.test_alert }}
+        run: python scripts/bet_alert.py

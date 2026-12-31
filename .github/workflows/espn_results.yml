@@ -80,8 +80,18 @@ jobs:
           LOOKBACK_DAYS: ${{ inputs.lookback_days }}
         run: python scripts/espn_results.py
 
+      # Fills blank team xG only (never overwrites). ESPN can publish it late, so every run re-checks any
+      # completed match that still has none.
+      - name: Fill xG from ESPN
+        id: xg
+        if: always() && steps.mode.outputs.dry_run != ''
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DRY_RUN: ${{ steps.mode.outputs.dry_run }}
+        run: python scripts/espn_xg.py
+
       - name: Settle bets and refresh dashboard
-        if: always() && steps.ingest.outputs.wrote != '' && steps.ingest.outputs.wrote != '0'
+        if: always() && ((steps.ingest.outputs.wrote != '' && steps.ingest.outputs.wrote != '0') || (steps.xg.outputs.wrote != '' && steps.xg.outputs.wrote != '0'))
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}

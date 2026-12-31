@@ -11,7 +11,7 @@ WHAT IT NEVER DOES
   * Touch a completed match that has any FBref-sourced row. Those rows are the reference the parity
     checks were made against. Only matches this script wrote itself (data_source = 'espn') are re-written,
     and only inside REFRESH_DAYS, so late ESPN corrections are picked up.
-  * Write xG. ESPN has none; xG stays a manual entry (enter_xg.py) exactly as it is today.
+  * Write xG. espn_xg.py fills blank xG in the next workflow step; enter_xg.py is the manual fallback.
   * Create players. Every name must resolve to an existing player (exact name plus team evidence, the
     accent-aware resolver from the parity run). A name that does not resolve fails that one match with a
     clear message, so a new player is added by hand, not guessed. The lineup poller has already created
