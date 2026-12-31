@@ -7,12 +7,18 @@ Added 2026-12-28. Times are relative to kickoff (T-50 = 50 minutes before).
 Sent by `scripts/bet_alert.py`, the last step of the "Generate dashboard" workflow. It uses the dashboard's own
 rules for probability, edge, probability band and stake.
 
+**Price check.** Only DraftKings is scraped, so each side the model likes (model % above market %) is also priced
+one step worse and one step better, using the DraftKings lines scraped so far as the steps. The dashboard shows all
+three stakes; alerts list them. A side is alerted if it is a bet at the scraped line or one step better. In the
+second case the message is headed "ONLY AT <price> OR BETTER". A worse price can never create a bet, so it adds no
+alerts. Only a bet at the scraped line is recorded in `bets` and counted in the record and bankroll.
+
 | Message | When |
 |---|---|
 | BET | From T-50, once nothing is missing: both lineups with 11 starters, the lineup-release moneyline, and a rating for every player |
 | BET (flags below) | From T-17 (the Worker triggers a run at T-15), if it looks worth betting and was not alerted. Lists what is missing or out of date |
 | CHECK BY HAND | From T-17, if the model cannot price the match at all (no lineups or no moneyline) |
-| STAKE CHANGED | The stake moved by at least $5 and at least 15% |
+| STAKE CHANGED | The stake moved by at least $5 and at least 15%, or an alerted bet now needs a better price than the scraped one |
 | BET CANCELLED | An alerted bet is no longer a bet |
 | BET BACK ON | A cancelled bet qualifies again |
 | LINE MOVED | The T-5 line is at least 1 point of implied probability from the alerted line. Says if it is now worse than the lowest line worth taking |

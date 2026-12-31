@@ -692,6 +692,78 @@ def moneyline_to_net_odds(ml):
     return ml / 100 if ml > 0 else -100 / ml
 
 
+# --------------------------- price ladder ---------------------------
+# Only one book is scraped, so each side the model likes is also priced one step either side of the scraped line.
+# Steps are the DraftKings moneylines seen so far.
+
+def get_odds_ladder(engine):
+    """Every distinct DraftKings moneyline scraped, ordered worst price to best for the bettor."""
+    with engine.connect() as conn:
+        rows = conn.execute(text("""
+            select home_odds from odds where source = 'espn_draftkings' and home_odds is not null
+            union
+            select away_odds from odds where source = 'espn_draftkings' and away_odds is not null""")).fetchall()
+    prices = {int(r[0]) for r in rows}
+    if -100 in prices:  # -100 and +100 are the same price
+        prices = (prices - {-100}) | {100}
+    return sorted(prices, key=moneyline_to_implied_prob, reverse=True)
+
+
+def neighbor_prices(ml, ladder):
+    """(one step worse, one step better) than ml on the ladder; None where the ladder ends."""
+    here = moneyline_to_implied_prob(float(ml))
+    worse = [x for x in ladder if moneyline_to_implied_prob(x) > here + 1e-9]
+    better = [x for x in ladder if moneyline_to_implied_prob(x) < here - 1e-9]
+    return (worse[-1] if worse else None), (better[0] if better else None)
+
+
+def price_rungs(model_prob, ml, line_type, bankroll, edge_threshold, games_played, ladder):
+    """{"worse" | "at" | "better": evaluate_side at that price}, or None where the ladder ends."""
+    worse, better = neighbor_prices(ml, ladder)
+    return {name: None if price is None else
+            evaluate_side(model_prob, float(price), line_type, bankroll, edge_threshold, games_played)
+            for name, price in (("worse", worse), ("at", ml), ("better", better))}
+
+
+def bet_to_make(rungs):
+    """The evaluation to act on: the scraped line if it is a bet, else one step better if that is, else None.
+    (A worse price can never turn a pass into a bet, so it does not need checking.)"""
+    for name in ("at", "better"):
+        ev = rungs.get(name)
+        if ev and ev["status"] == "bet":
+            return ev
+    return None
+
+
+def min_acceptable_moneyline(model_prob, edge_threshold):
+    """Worst American line at which the side is still a bet under evaluate_side's rule, kf >= 2 * threshold.
+    kf = p - (1-p)/b, so it qualifies when b >= (1-p)/(p - 2t). None when no price can qualify."""
+    p, t = float(model_prob), 2 * float(edge_threshold)
+    if p <= t or p >= 1:
+        return None
+    b = (1 - p) / (p - t)
+    if b >= 1:
+        return int(math.ceil(100 * b - 1e-9))
+    return -int(math.floor(100 / b + 1e-9))
+
+
+def price_ladder_html(rungs, floor=None):
+    """The $ Amount cell: stake one price step worse, at the scraped line (bold), and one step better, then the
+    lowest line that is still a bet."""
+    lines = []
+    for name in ("worse", "at", "better"):
+        ev = rungs.get(name)
+        if ev is None:
+            continue
+        amount = f"${ev['stake']:,.0f}" if ev["status"] == "bet" else "no"
+        style = "font-weight:700;" if name == "at" else "color:var(--muted);"
+        lines.append(f"<div class=\"rung\" style=\"{style}\"><span>{fmt_ml(ev['moneyline'])}</span>"
+                     f"<span>{amount}</span></div>")
+    if floor is not None:
+        lines.append(f"<div class=\"tag\">bet at {fmt_ml(floor)} or better</div>")
+    return "".join(lines)
+
+
 def evaluate_side(model_prob, ml, line_type, bankroll, edge_threshold, games_played):
     if model_prob is None:
         return {"status": "no_prediction"}
@@ -1119,6 +1191,7 @@ h2{font-size:16px;font-weight:650;margin:22px 0 10px;color:var(--ink)}
 .meta{color:var(--muted);font-size:13px;margin:0 0 10px}
 .tag{color:var(--muted);font-size:11px}
 .ml{color:var(--faint);font-size:11px;font-style:italic;font-weight:400}
+.rung{display:flex;justify-content:space-between;gap:10px;min-width:92px;font-size:12.5px;white-space:nowrap}
 .scroll-wrap{overflow-x:auto;margin-bottom:12px;background:var(--sheet);border-radius:10px;
 box-shadow:0 1px 2px rgba(22,35,59,.06),0 4px 14px rgba(22,35,59,.05)}
 table{width:100%;border-collapse:collapse;background:var(--sheet)}
@@ -1537,6 +1610,11 @@ def render_next_matchweek(upcoming):
         games_on_date[et_date] = games_on_date.get(et_date, 0) + 1
     html = ""
     prev_date = None
+    note = ""
+    if any(g[side].get("rungs") for g in upcoming for side in ("home", "away")):
+        note = ("<p class=\"meta\">A <b>bold</b> team has model % above market %. Once the lineup-release line is in, "
+                "$ Amount shows the stake one price step worse, at the scraped line (bold), and one step better; "
+                "steps are the DraftKings lines scraped so far. Only a bet at the scraped line is recorded.</p>")
     for g, (et_date, et_time) in zip(upcoming, et):
         matchup = f"{g['away_code'].upper()} @ {g['home_code'].upper()}"
         for is_home in (True, False):
@@ -1553,8 +1631,11 @@ def render_next_matchweek(upcoming):
                            f"<td class=\"merged\" rowspan=\"2\">{matchup}"
                            + (f"<br><span class=\"tag\">{g['score']}</span>" if g.get("score") else "") + "</td>")
                 prev_date = et_date  # later games on this date add no date cell
+            likes = (ev.get("model_prob") is not None and ev.get("implied_prob") is not None
+                     and ev["model_prob"] > ev["implied_prob"])  # bold: model % above market %
+            team_html = f"<b>{team.upper()}</b>" if likes else team.upper()
             head =(f"<tr class=\"{row_cls}\">{merged}"
-                    f"<td class=\"nw\">{team.upper()} {'(H)' if is_home else '(A)'}</td>")
+                    f"<td class=\"nw\">{team_html} {'(H)' if is_home else '(A)'}</td>")
             lineup_td = lineup_check_cell(ev.get("lineup_check"))
             status = ev["status"]
             if status == "no_prediction":
@@ -1578,10 +1659,15 @@ def render_next_matchweek(upcoming):
                 market_str = "-"
                 delta_cell = "<td>-</td>"
             stake_str = f"${ev['stake']:,.0f}" if status == "bet" else "-"
-            badge_text = BET_BADGE[status]
+            badge_text, badge_color = BET_BADGE[status], BET_BADGE_COLOR[status]
+            rungs = ev.get("rungs")
+            if rungs:
+                stake_str = price_ladder_html(rungs, ev.get("floor"))
+                if status == "pass" and bet_to_make(rungs):
+                    badge_text, badge_color = "better price only", "#b8860b"
             html += (
                 head
-                + f"<td><span style=\"color:{BET_BADGE_COLOR[status]}; font-weight:600;\">{badge_text}</span></td>"
+                + f"<td><span style=\"color:{badge_color}; font-weight:600;\">{badge_text}</span></td>"
                 + f"<td>{stake_str}</td>"
                 + f"<td>{mpct:.1%}{ml_sub(ml_from_prob(mpct), 'Model-implied moneyline')}</td>"
                 + f"<td class=\"nw\">{market_str}</td>"
@@ -1589,7 +1675,7 @@ def render_next_matchweek(upcoming):
                 + lineup_td
                 + "</tr>"
             )
-    return (
+    return note + (
         "<div class=\"scroll-wrap\"><table class=\"upcoming\"><tr><th>Date</th><th>Kickoff (ET)</th>"
         "<th>Matchup (Away @ Home)</th>"
         "<th>Team</th><th>Bet?</th><th>$ Amount</th><th>Model %</th><th>Market %</th><th>Delta</th>"
@@ -1990,6 +2076,8 @@ if __name__ == "__main__":
     starter_counts = get_starter_counts(engine, SEASON)
     lineup_missing_ratings = get_lineup_missing_ratings(engine, SEASON)
 
+    ladder = get_odds_ladder(engine)
+
     upcoming = []
     with engine.begin() as conn:
         for m in matches:
@@ -2016,6 +2104,11 @@ if __name__ == "__main__":
                     "ml": ml,  # display only: the moneyline shown under Market %
                     "lineup_check": lineup_check_message(starter_counts, lineup_missing_ratings, match_id, team_id),
                 })
+                if evaluation["status"] in ("bet", "pass") and model_prob > evaluation["implied_prob"]:
+                    evaluation["rungs"] = price_rungs(model_prob, ml, line_type, bankroll, edge_threshold,
+                                                      games_played, ladder)
+                    if PROB_BAND_LOW <= model_prob <= PROB_BAND_HIGH:  # outside it no price is a bet
+                        evaluation["floor"] = min_acceptable_moneyline(model_prob, edge_threshold)
                 game["home" if is_home else "away"] = evaluation
 
                 # Never rewrite a bet row once the game has kicked off: record_bet overwrites stake, odds_used and

@@ -3,7 +3,10 @@ EPL model: Telegram bet alerts.
 
 Runs as the last step of generate_dashboard.yml, so it always sees what the dashboard just saw. It uses the
 dashboard's own functions for probability, edge, probability band and stake, so it cannot disagree with it.
-It looks at every scheduled match kicking off within FIRST_ALERT_MIN minutes:
+It looks at every scheduled match kicking off within FIRST_ALERT_MIN minutes.
+
+A side is alerted if it is a bet at the scraped line or one price step better (other books may offer it); in the
+second case the message says which price it needs. Only a bet at the scraped line is recorded on the dashboard.
 
   bet     first alert. Sent only when nothing is missing: both lineups posted with 11 starters, the line
           captured at lineup release (or later), and no player without a rating.
@@ -23,7 +26,6 @@ TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, TEST_MESSAGE (true: send one test message 
 
 import html
 import json
-import math
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -49,16 +51,7 @@ def fmt_ml(ml):
     return f"+{ml}" if ml > 0 else str(ml)
 
 
-def min_acceptable_moneyline(model_prob, edge_threshold):
-    """Worst American line at which the side is still a bet under evaluate_side's rule, kf >= 2 * threshold.
-    kf = p - (1-p)/b, so it qualifies when b >= (1-p)/(p - 2t). None when no price can qualify."""
-    p, t = float(model_prob), 2 * float(edge_threshold)
-    if p <= t or p >= 1:
-        return None
-    b = (1 - p) / (p - t)
-    if b >= 1:
-        return int(math.ceil(100 * b - 1e-9))
-    return -int(math.floor(100 / b + 1e-9))
+min_acceptable_moneyline = dash.min_acceptable_moneyline
 
 
 def material_stake_change(old, new):
@@ -81,19 +74,38 @@ def header(match, now):
     return f"kickoff {clock_et(match['kickoff'])}, in about {max(mins, 0)} min"
 
 
-def format_bet(kind, side, match, ev, bankroll, edge_threshold, warnings, now, note=None):
+def price_line(rungs):
+    parts = []
+    for name in ("worse", "at", "better"):
+        r = rungs.get(name)
+        if r is not None:
+            amount = f"${r['stake']:,.0f}" if r["status"] == "bet" else "no bet"
+            parts.append(f"{fmt_ml(r['moneyline'])}{' (scraped)' if name == 'at' else ''}: {amount}")
+    return " | ".join(parts)
+
+
+def format_bet(kind, side, match, rungs, bankroll, edge_threshold, warnings, now, note=None):
     esc = html.escape
     where = "vs" if side["is_home"] else "at"
     title = {"bet": "BET", "back": "BET BACK ON", "late": "BET (flags below)", "stake": "STAKE CHANGED"}[kind]
+    ev, act = rungs["at"], dash.bet_to_make(rungs)
     p, mkt = ev["model_prob"], ev["implied_prob"]
-    lines = [f"<b>{title}: {side['code'].upper()} ML {fmt_ml(ev['moneyline'])}</b>",
-             f"{where} {side['opp'].upper()}, {header(match, now)}"]
+    floor = min_acceptable_moneyline(p, edge_threshold)
+    needs_better = act is not ev
+    if needs_better:
+        headline = f"{title}, ONLY AT {fmt_ml(floor)} OR BETTER: {side['code'].upper()}"
+    else:
+        headline = f"{title}: {side['code'].upper()} ML {fmt_ml(ev['moneyline'])}"
+    lines = [f"<b>{headline}</b>", f"{where} {side['opp'].upper()}, {header(match, now)}"]
+    if needs_better:
+        lines.append(f"Not a bet at the scraped line ({fmt_ml(ev['moneyline'])}): check your other books")
     if note:
         lines.append(esc(note))
-    lines.append(f"Stake ${ev['stake']:,.0f} ({ev['stake'] / bankroll:.1%} of ${bankroll:,.0f} bank)")
+    at_price = f" at {fmt_ml(act['moneyline'])}" if needs_better else ""
+    lines.append(f"Stake ${act['stake']:,.0f}{at_price} ({act['stake'] / bankroll:.1%} of ${bankroll:,.0f} bank)")
+    lines.append(price_line(rungs))
     lines.append(f"Model {p:.1%} vs market {mkt:.1%} ({(p - mkt) * 100:+.1f} pts)")
-    floor = min_acceptable_moneyline(p, edge_threshold)
-    if floor is not None:
+    if floor is not None and not needs_better:
         lines.append(f"Still a bet at {fmt_ml(floor)} or better")
     lines += [f"<b>Check:</b> {esc(w)}" for w in warnings]
     return "\n".join(lines)
@@ -103,7 +115,7 @@ def format_cancel(side, match, ev, last_ml, now):
     where = "vs" if side["is_home"] else "at"
     p, mkt = ev["model_prob"], ev["implied_prob"]
     why = ("model probability is outside the betting band" if ev["status"] == "outside_prob_band"
-           else "the edge is below the threshold")
+           else "the edge is below the threshold, even one price step better")
     return "\n".join([
         f"<b>BET CANCELLED: {side['code'].upper()} ML {fmt_ml(last_ml)}</b>",
         f"{where} {side['opp'].upper()}, {header(match, now)}",
@@ -263,6 +275,12 @@ def process_match(engine, match, ctx, now):
         if ev["status"] in ("no_prediction", "no_odds"):
             unpriced += 1
 
+        rungs = (dash.price_rungs(prob, ml, ev["line_type"], ctx["bankroll"], ctx["edge"], games, ctx["ladder"])
+                 if ev["status"] in ("bet", "pass") else None)
+        act = dash.bet_to_make(rungs) if rungs else None
+        if act is not None and act is not rungs["at"]:
+            print(f"    bet only at {fmt_ml(act['moneyline'])}", flush=True)
+
         rows = history.get(team_id, [])
         last = rows[-1] if rows else None
         is_open = last is not None and last.stage != "cancel"
@@ -276,27 +294,33 @@ def process_match(engine, match, ctx, now):
 
         if not is_open:
             ready = lineups_complete and line_current
-            if ev["status"] == "bet" and (ready or late):
+            if act is not None and (ready or late):
                 stage = "bet" if ready else "late"
                 kind = "back" if last is not None else stage
-                send(stage, format_bet(kind, side, match, ev, ctx["bankroll"], ctx["edge"],
+                send(stage, format_bet(kind, side, match, rungs, ctx["bankroll"], ctx["edge"],
                                        warnings + line_warnings, now),
-                     odds=ev["moneyline"], prob=ev["model_prob"], stake=ev["stake"])
+                     odds=ev["moneyline"], prob=ev["model_prob"], stake=act["stake"])
             continue
 
         told = [r for r in rows if r.stage in ("bet", "late", "stake")][-1]   # what you were last told to bet
-        if ev["status"] in ("pass", "outside_prob_band"):
+        if act is None and ev["status"] in ("pass", "outside_prob_band"):
             send("cancel", format_cancel(side, match, ev, float(told.odds_used), now),
                  odds=ev["moneyline"], prob=ev["model_prob"], stake=0)
             continue
-        if ev["status"] != "bet":
+        if act is None:
             continue
 
-        if material_stake_change(float(told.stake), ev["stake"]):
-            send("stake", format_bet("stake", side, match, ev, ctx["bankroll"], ctx["edge"],
+        # What you were last told needed a better price if its scraped line was not itself a bet.
+        told_needed_better = dash.evaluate_side(
+            float(told.predicted_prob), float(told.odds_used), "lineup_release", ctx["bankroll"], ctx["edge"],
+            dash.MIN_GAMES_PLAYED)["status"] != "bet"
+        now_needs_better = act is not rungs["at"]
+        if material_stake_change(float(told.stake), act["stake"]) or (now_needs_better and not told_needed_better):
+            send("stake", format_bet("stake", side, match, rungs, ctx["bankroll"], ctx["edge"],
                                      warnings + line_warnings, now,
-                                     note=f"Was ${float(told.stake):,.0f} at {fmt_ml(told.odds_used)}"),
-                 odds=ev["moneyline"], prob=ev["model_prob"], stake=ev["stake"])
+                                     note=f"Was ${float(told.stake):,.0f} with the scraped line at "
+                                          f"{fmt_ml(told.odds_used)}"),
+                 odds=ev["moneyline"], prob=ev["model_prob"], stake=act["stake"])
 
         closing = closing_odds(engine, mid)
         last_bet_at = max(r.seq for r in rows if r.stage in ("bet", "late"))
@@ -308,7 +332,7 @@ def process_match(engine, match, ctx, now):
                                           - dash.moneyline_to_implied_prob(old_ml)) >= LINE_MOVE_MIN - 1e-9:
                 floor = min_acceptable_moneyline(ev["model_prob"], ctx["edge"])
                 send("line", format_line(side, match, old_ml, float(new_ml), floor, now),
-                     odds=float(new_ml), prob=ev["model_prob"], stake=ev["stake"])
+                     odds=float(new_ml), prob=ev["model_prob"], stake=act["stake"])
 
     # Nothing to price at all, close to kickoff: say so once rather than stay silent.
     if late and unpriced == 2 and not history:
@@ -332,7 +356,7 @@ def scan(engine, now=None):
     if isinstance(splines, str):
         splines = json.loads(splines)
     ctx = {"coefs": coefs, "splines": splines, "edge": float(version[2]),
-           "bankroll": dash.get_current_bankroll(engine),
+           "bankroll": dash.get_current_bankroll(engine), "ladder": dash.get_odds_ladder(engine),
            "counts": dash.get_starter_counts(engine, dash.SEASON),
            "missing": dash.get_lineup_missing_ratings(engine, dash.SEASON)}
     failures = 0
