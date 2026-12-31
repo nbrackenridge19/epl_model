@@ -34,7 +34,7 @@ Limits:
 | position | ESPN: g, d, m or f (his earlier position if ESPN has none) |
 | age | Age on 1 August 2026, from ESPN's date of birth. No date of birth: goes to you |
 | rating_l | His last rating_a from an earlier season. Never rated: 55 |
-| rating_a | His EA FC 27 base rating. No card found: same as rating_l (the message says so) |
+| rating_a | His EA FC 27 base rating. No card found but age confirmed: same as rating_l (the message says so) |
 | rating_p | Left blank |
 | Transferred within this season | His existing 2026-27 row is copied to the new club |
 | prev_season_minshare, new-to-team | Worked out by the database from last season's appearances, as before |
@@ -48,8 +48,14 @@ Cost limits:
 - At most 8 searched players per run and 20 per month (`MONTHLY_SEARCH_CAP`).
 - A player is searched once. A failed search is retried once, at least an hour later.
 
-An accepted card needs: a page the search really opened on a known ratings site, an age within a year of ESPN's,
-and a matching club or nationality. Otherwise the player goes to you.
+ESPN sometimes lists the wrong profile for a player (seen with Juan Angulo), so the search is not told ESPN's date
+of birth and has to find the age itself:
+- Age found does not match ESPN's: goes to you, and none of ESPN's age, position or date of birth is used.
+- A card is accepted when the search returned it from a known ratings site, its age is within a year of ESPN's, and
+  its club or nationality matches.
+- No card: rating_l is copied only when a page confirms his age. Otherwise he goes to you.
+
+The under-18 rule runs before any search, so it relies on ESPN's date of birth alone.
 
 ## xG
 

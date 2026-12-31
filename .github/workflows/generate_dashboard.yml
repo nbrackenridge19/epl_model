@@ -34,7 +34,11 @@ jobs:
   generate:
     runs-on: ubuntu-latest
     steps:
+      # The branch's latest commit, not the one current when the run was requested: a run that waited behind
+      # another would otherwise start from a stale page and hit a merge conflict when pushing.
       - uses: actions/checkout@v4
+        with:
+          ref: main
 
       - uses: actions/setup-python@v5
         with:
