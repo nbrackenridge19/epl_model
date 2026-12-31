@@ -33,7 +33,7 @@ Limits:
 | Club | The club whose lineup he appeared in |
 | position | ESPN: g, d, m or f (his earlier position if ESPN has none) |
 | age | Age on 1 August 2026, from ESPN's date of birth. No date of birth: goes to you |
-| rating_l | His last rating_a from an earlier season. Never rated: 55 |
+| rating_l | Last season's rating_a from the database. None for last season: his final FC 26 rating (sofifa first). No FC 26 rating: an older rating_a, or 55 |
 | rating_a | His EA FC 27 base rating. No card found but age confirmed: same as rating_l (the message says so) |
 | rating_p | Left blank |
 | Transferred within this season | His existing 2026-27 row is copied to the new club |
@@ -47,6 +47,14 @@ Cost limits:
   their match alerts wait until T-17 and carry a flag.
 - At most 8 searched players per run and 20 per month (`MONTHLY_SEARCH_CAP`).
 - A player is searched once. A failed search is retried once, at least an hour later.
+
+The search goes to sofifa first and uses other sites only for what it lacks. It takes the latest update of each
+game, so for FC 26 the end-of-season figure, not the launch one. Pages users made ("Customized") are rejected. The
+message shows where an FC 26 figure came from and its date, and says so if it may not be the final one. sofifa
+pages cannot be opened directly, so the search works from what the search engine returns.
+
+Under-18s and players held in a transfer window are not searched: look up their FC 26 rating yourself if they have
+one.
 
 ESPN sometimes lists the wrong profile for a player (seen with Juan Angulo), so the search is not told ESPN's date
 of birth and has to find the age itself:
