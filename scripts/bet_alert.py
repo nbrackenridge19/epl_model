@@ -26,6 +26,7 @@ TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, TEST_MESSAGE (true: send one test message 
 
 import html
 import json
+import math
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -42,6 +43,10 @@ STAKE_CHANGE_MIN = float(os.environ.get("STAKE_CHANGE_MIN") or "5")      # dolla
 STAKE_CHANGE_PCT = float(os.environ.get("STAKE_CHANGE_PCT") or "0.15")   # share of the alerted stake
 LINE_MOVE_MIN = float(os.environ.get("LINE_MOVE_MIN") or "0.01")         # implied probability
 CURRENT_LINES = ("lineup_release", "closing")
+# Fee on an instant (taker) buy is coefficient x price x (1 - price) per $1 contract; a resting limit order on an
+# EPL match pays none. Checked 2027-01-02: Kalshi's published schedule, and Polymarket US's lowest volume tier.
+KALSHI_FEE = 0.07
+POLYMARKET_FEE = 0.11
 
 
 # --------------------------- formatting + math (pure) ---------------------------
@@ -52,6 +57,30 @@ def fmt_ml(ml):
 
 
 min_acceptable_moneyline = dash.min_acceptable_moneyline
+
+
+def down(prob):
+    """A limit as a percentage, rounded down so that it never lets in a price that is not a bet."""
+    return math.floor(prob * 1000 + 1e-9) / 10
+
+
+def priced(ml, limit=False):
+    """'+150 (40.0%)': a moneyline with its implied probability. limit=True rounds the percentage down."""
+    p = dash.moneyline_to_implied_prob(float(ml))
+    return f"{fmt_ml(ml)} ({down(p) if limit else p * 100:.1f}%)"
+
+
+def max_taker_price(all_in, fee):
+    """Highest contract price whose cost including the fee, p + fee * p * (1 - p), is no more than all_in."""
+    return ((1 + fee) - math.sqrt((1 + fee) ** 2 - 4 * fee * all_in)) / (2 * fee)
+
+
+def exchange_line(floor):
+    """The limits to use on Kalshi or Polymarket for a bet that is good down to the moneyline `floor`."""
+    q = dash.moneyline_to_implied_prob(float(floor))
+    return (f"Kalshi/Polymarket max: {down(q):.1f}c as a resting limit order. Buying instantly: "
+            f"Kalshi {down(max_taker_price(q, KALSHI_FEE)):.1f}c, "
+            f"Polymarket {down(max_taker_price(q, POLYMARKET_FEE)):.1f}c")
 
 
 def material_stake_change(old, new):
@@ -80,8 +109,8 @@ def price_line(rungs):
         r = rungs.get(name)
         if r is not None:
             amount = f"${r['stake']:,.0f}" if r["status"] == "bet" else "no bet"
-            parts.append(f"{fmt_ml(r['moneyline'])}{' (scraped)' if name == 'at' else ''}: {amount}")
-    return " | ".join(parts)
+            parts.append(f"{priced(r['moneyline'])}{', scraped' if name == 'at' else ''}: {amount}")
+    return "\n".join(parts)
 
 
 def format_bet(kind, side, match, rungs, bankroll, edge_threshold, warnings, now, note=None):
@@ -93,20 +122,24 @@ def format_bet(kind, side, match, rungs, bankroll, edge_threshold, warnings, now
     floor = min_acceptable_moneyline(p, edge_threshold)
     needs_better = act is not ev
     if needs_better:
-        headline = f"{title}, ONLY AT {fmt_ml(floor)} OR BETTER: {side['code'].upper()}"
+        headline = (f"{title}, ONLY AT {fmt_ml(floor)} OR BETTER ({down(dash.moneyline_to_implied_prob(floor)):.1f}% "
+                    f"OR LOWER): {side['code'].upper()}")
     else:
-        headline = f"{title}: {side['code'].upper()} ML {fmt_ml(ev['moneyline'])}"
+        headline = f"{title}: {side['code'].upper()} ML {priced(ev['moneyline'])}"
     lines = [f"<b>{headline}</b>", f"{where} {side['opp'].upper()}, {header(match, now)}"]
     if needs_better:
-        lines.append(f"Not a bet at the scraped line ({fmt_ml(ev['moneyline'])}): check your other books")
+        lines.append(f"Not a bet at the scraped line, {priced(ev['moneyline'])}: check your other books")
     if note:
         lines.append(esc(note))
-    at_price = f" at {fmt_ml(act['moneyline'])}" if needs_better else ""
+    at_price = f" at {priced(act['moneyline'])}" if needs_better else ""
     lines.append(f"Stake ${act['stake']:,.0f}{at_price} ({act['stake'] / bankroll:.1%} of ${bankroll:,.0f} bank)")
     lines.append(price_line(rungs))
     lines.append(f"Model {p:.1%} vs market {mkt:.1%} ({(p - mkt) * 100:+.1f} pts)")
-    if floor is not None and not needs_better:
-        lines.append(f"Still a bet at {fmt_ml(floor)} or better")
+    if floor is not None:
+        if not needs_better:
+            lines.append(f"Still a bet at {fmt_ml(floor)} or better "
+                         f"({down(dash.moneyline_to_implied_prob(floor)):.1f}% or lower)")
+        lines.append(exchange_line(floor))
     lines += [f"<b>Check:</b> {esc(w)}" for w in warnings]
     return "\n".join(lines)
 
@@ -117,24 +150,24 @@ def format_cancel(side, match, ev, last_ml, now):
     why = ("model probability is outside the betting band" if ev["status"] == "outside_prob_band"
            else "the edge is below the threshold, even one price step better")
     return "\n".join([
-        f"<b>BET CANCELLED: {side['code'].upper()} ML {fmt_ml(last_ml)}</b>",
+        f"<b>BET CANCELLED: {side['code'].upper()} ML {priced(last_ml)}</b>",
         f"{where} {side['opp'].upper()}, {header(match, now)}",
-        f"No longer a bet: {why}. Model {p:.1%} vs market {mkt:.1%} at {fmt_ml(ev['moneyline'])}.",
+        f"No longer a bet: {why}. Model {p:.1%} vs market {mkt:.1%} at {priced(ev['moneyline'])}.",
     ])
 
 
 def format_line(side, match, old_ml, new_ml, floor, now):
     where = "vs" if side["is_home"] else "at"
-    old_p, new_p = dash.moneyline_to_implied_prob(old_ml), dash.moneyline_to_implied_prob(new_ml)
-    lines = [f"<b>LINE MOVED: {side['code'].upper()} {fmt_ml(old_ml)} to {fmt_ml(new_ml)}</b>",
-             f"{where} {side['opp'].upper()}, {header(match, now)}",
-             f"Implied probability {old_p:.1%} to {new_p:.1%}"]
+    lines = [f"<b>LINE MOVED: {side['code'].upper()} {priced(old_ml)} to {priced(new_ml)}</b>",
+             f"{where} {side['opp'].upper()}, {header(match, now)}"]
     if floor is None:
         lines.append("No price qualifies at the current model probability.")
     elif float(new_ml) >= floor:
-        lines.append(f"Still worth taking: the lowest line worth taking is {fmt_ml(floor)}.")
+        lines.append(f"Still worth taking: the lowest line worth taking is {priced(floor, limit=True)}.")
     else:
-        lines.append(f"<b>Now worse than the lowest line worth taking ({fmt_ml(floor)}).</b>")
+        lines.append(f"<b>Now worse than the lowest line worth taking, {priced(floor, limit=True)}.</b>")
+    if floor is not None:
+        lines.append(exchange_line(floor))
     return "\n".join(lines)
 
 
@@ -319,7 +352,7 @@ def process_match(engine, match, ctx, now):
             send("stake", format_bet("stake", side, match, rungs, ctx["bankroll"], ctx["edge"],
                                      warnings + line_warnings, now,
                                      note=f"Was ${float(told.stake):,.0f} with the scraped line at "
-                                          f"{fmt_ml(told.odds_used)}"),
+                                          f"{priced(told.odds_used)}"),
                  odds=ev["moneyline"], prob=ev["model_prob"], stake=act["stake"])
 
         closing = closing_odds(engine, mid)

@@ -13,6 +13,14 @@ three stakes; alerts list them. A side is alerted if it is a bet at the scraped 
 second case the message is headed "ONLY AT <price> OR BETTER". A worse price can never create a bet, so it adds no
 alerts. Only a bet at the scraped line is recorded in `bets` and counted in the record and bankroll.
 
+**Percentages.** Every moneyline in an alert is followed by its implied probability. Each bet also gives the most
+to pay on Kalshi or Polymarket US, in cents per $1 contract:
+- A resting limit order: the implied probability of the lowest line worth taking (no fee on EPL matches).
+- Buying instantly: less, because of the taker fee (`KALSHI_FEE`, `POLYMARKET_FEE` in `bet_alert.py`, checked
+  2027-01-02; Polymarket's is its lowest volume tier).
+
+Buy "team wins" (a draw loses, as in the model), not "No" on the opponent. Cancel unfilled orders before kickoff.
+
 | Message | When |
 |---|---|
 | BET | From T-50, once nothing is missing: both lineups with 11 starters, the lineup-release moneyline, and a rating for every player |
